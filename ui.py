@@ -1,7 +1,66 @@
+import csv
+from pathlib import Path
+
 import streamlit as st
 
 from case_ui import render_cases
 from viewer_ui import render_viewer
+
+
+CSV_PATH = Path(__file__).resolve().parent / "data" / "stage_2_train_labels.csv"
+
+
+@st.cache_data(show_spinner=False)
+def load_demo_regions(csv_data):
+    text = csv_data.decode("utf-8-sig")
+    reader = csv.DictReader(text.splitlines())
+    required = {"patientId", "x", "y", "width", "height", "Target"}
+
+    if not required.issubset(reader.fieldnames or []):
+        raise ValueError("CSV에 필수 열이 없습니다.")
+
+    regions_by_id = {}
+    for row in reader:
+        patient_id = (row["patientId"] or "").strip().lower()
+        if not patient_id or (row["Target"] or "").strip() != "1":
+            continue
+
+        try:
+            roi = {
+                key: int(row[key])
+                for key in ("x", "y", "width", "height")
+            }
+        except (TypeError, ValueError):
+            continue
+
+        regions_by_id.setdefault(patient_id, []).append(roi)
+
+    return regions_by_id
+
+
+def get_demo_region_lookup():
+    try:
+        regions_by_id = load_demo_regions(CSV_PATH.read_bytes())
+    except FileNotFoundError:
+        st.caption("의심 영역을 보려면 data/stage_2_train_labels.csv를 넣으세요.")
+        return None
+    except (OSError, ValueError, csv.Error):
+        st.warning("의심 영역 CSV를 읽을 수 없습니다. 파일 형식을 확인하세요.")
+        return None
+
+    def find_regions(dataset_id, width, height):
+        return [
+            roi
+            for roi in regions_by_id.get(dataset_id.strip().lower(), [])
+            if 0 <= roi["x"]
+            and 0 <= roi["y"]
+            and 0 < roi["width"]
+            and 0 < roi["height"]
+            and roi["x"] + roi["width"] <= width
+            and roi["y"] + roi["height"] <= height
+        ]
+
+    return find_regions
 
 
 def open_page(page):
@@ -88,7 +147,10 @@ def render_ui(user=None, *, store=None, find_regions=None):
         render_cases(can_create=can_create_cases, user=user, store=store)
     elif page == "뷰어":
         if demo_mode:
-            render_viewer(find_regions=find_regions)
+            lookup = find_regions
+            if lookup is None:
+                lookup = get_demo_region_lookup()
+            render_viewer(find_regions=lookup)
         else:
             st.info("등록된 케이스의 영상 조회는 뷰어 연동 단계에서 제공됩니다.")
 
