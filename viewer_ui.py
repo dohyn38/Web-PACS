@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 
 import numpy as np
 import pydicom
@@ -20,26 +21,7 @@ def draw_roi(image, roi):
     return marked
 
 
-def get_demo_regions(width, height):
-    # 목록 선택과 자동 확대를 확인할 임시 좌표.
-    return [
-        {
-            "x": width // 5,
-            "y": height // 4,
-            "width": max(1, width // 5),
-            "height": max(1, height // 4),
-        },
-        {
-            "x": width // 2,
-            "y": height // 2,
-            "width": max(1, width // 4),
-            "height": max(1, height // 5),
-        },
-    ]
-
-
 def get_roi_viewport(roi, width, height):
-    # ROI 주변에 여백을 두고 원본과 같은 비율로 자른다.
     zoom = max(
         1.0,
         min(4.0, width / (roi["width"] * 1.3), height / (roi["height"] * 1.3)),
@@ -61,17 +43,17 @@ def render_manual_roi(width, height, image_key):
             return None
 
         st.caption("원본 영상의 왼쪽 위가 (0, 0)입니다. 단위는 픽셀입니다.")
-        position_x, position_y, size_x, size_y = st.columns(4)
-        x = position_x.number_input(
+        col_x, col_y, col_w, col_h = st.columns(4)
+        x = col_x.number_input(
             "X", 0, width - 1, width // 4, key=f"roi_x_{image_key}"
         )
-        y = position_y.number_input(
+        y = col_y.number_input(
             "Y", 0, height - 1, height // 4, key=f"roi_y_{image_key}"
         )
-        roi_width = size_x.number_input(
+        roi_width = col_w.number_input(
             "너비", 1, width, max(1, width // 4), key=f"roi_w_{image_key}"
         )
-        roi_height = size_y.number_input(
+        roi_height = col_h.number_input(
             "높이", 1, height, max(1, height // 4), key=f"roi_h_{image_key}"
         )
 
@@ -82,7 +64,8 @@ def render_manual_roi(width, height, image_key):
         return {"x": x, "y": y, "width": roi_width, "height": roi_height}
 
 
-def render_viewer():
+def render_viewer(find_regions=None):
+    """find_regions는 데이터셋 ID로 검증된 원본 픽셀 좌표 목록을 조회한다."""
     st.title("영상 뷰어")
 
     cases = st.session_state.get("pacs_demo_cases", [])
@@ -91,7 +74,12 @@ def render_viewer():
         return
 
     cases_by_id = {case["case_id"]: case for case in cases}
-    case_id = st.selectbox("케이스 선택", list(cases_by_id))
+    selection_key = "pacs_viewer_case"
+    pending_case = st.session_state.pop("pacs_viewer_pending_case", None)
+    if pending_case in cases_by_id:
+        st.session_state[selection_key] = pending_case
+
+    case_id = st.selectbox("케이스 선택", list(cases_by_id), key=selection_key)
     st.caption(f"환자 ID · {cases_by_id[case_id]['patient_id']}")
 
     uploaded = st.file_uploader(
@@ -141,14 +129,28 @@ def render_viewer():
         st.session_state[x_key] = 50
         st.session_state[y_key] = 50
 
-    regions = get_demo_regions(width, height)
     st.button("전체 영상으로 돌아가기", on_click=reset_view)
-    selected = st.selectbox(
-        "의심 영역 바로보기 · 테스트 좌표",
-        options=list(range(len(regions) + 1)),
-        format_func=lambda index: "선택 안 함" if index == 0 else f"테스트 영역 {index}",
-        key=region_key,
-    )
+
+    dataset_id = Path(uploaded.name).stem
+    regions = []
+
+    if find_regions is None:
+        st.caption("CSV 의심 영역 조회 기능을 연결하면 목록이 표시됩니다.")
+    else:
+        regions = find_regions(dataset_id, width, height)
+        if not regions:
+            st.info("이 영상에 연결된 CSV 의심 영역이 없습니다.")
+
+    selected = 0
+    if regions:
+        selected = st.selectbox(
+            "의심 영역 바로보기",
+            options=range(len(regions) + 1),
+            format_func=lambda index: (
+                "선택 안 함" if index == 0 else f"의심 영역 {index}"
+            ),
+            key=region_key,
+        )
 
     if selected:
         roi = regions[selected - 1]
@@ -156,12 +158,11 @@ def render_viewer():
     else:
         roi = render_manual_roi(width, height, image_key)
         zoom = st.slider("확대 배율", 1.0, 4.0, 1.0, 0.25, key=zoom_key)
-
-        x_controls, y_controls = st.columns(2)
-        x_position = x_controls.slider(
+        col_x, col_y = st.columns(2)
+        x_position = col_x.slider(
             "좌우 위치", 0, 100, 50, key=x_key, disabled=zoom == 1.0
         )
-        y_position = y_controls.slider(
+        y_position = col_y.slider(
             "상하 위치", 0, 100, 50, key=y_key, disabled=zoom == 1.0
         )
 

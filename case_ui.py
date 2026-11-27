@@ -10,6 +10,11 @@ STATUS_LABELS = {
 }
 
 
+def open_case_viewer(case_id):
+    st.session_state["pacs_viewer_pending_case"] = case_id
+    st.session_state["pacs_page"] = "뷰어"
+
+
 def render_cases(*, can_create=False, user=None, store=None):
     st.title("케이스")
 
@@ -46,23 +51,23 @@ def render_case_form(key, field_label, placeholder):
 
 def render_case_list(cases, field, field_label, key_prefix, *, filtered):
     if not cases:
-        if filtered:
-            st.info("검색 조건에 맞는 케이스가 없습니다.")
-        else:
-            st.info("표시할 케이스가 없습니다.")
+        message = (
+            "검색 조건에 맞는 케이스가 없습니다."
+            if filtered
+            else "표시할 케이스가 없습니다."
+        )
+        st.info(message)
         return None
 
-    st.table([
-        {
+    rows = []
+    for case in cases:
+        status = case.get("status", "received")
+        rows.append({
             "케이스 ID": case["case_id"],
             field_label: case[field],
-            "상태": STATUS_LABELS.get(
-                case.get("status", "received"),
-                case.get("status", "received"),
-            ),
-        }
-        for case in cases
-    ])
+            "상태": STATUS_LABELS.get(status, status),
+        })
+    st.table(rows)
 
     cases_by_id = {case["case_id"]: case for case in cases}
     selected_id = st.selectbox(
@@ -114,10 +119,17 @@ def render_demo_cases(can_create):
             or search in case["patient_id"].casefold()
         )
     ]
-    render_case_list(
+
+    selected = render_case_list(
         matches, "patient_id", "환자 ID", "pacs_demo",
         filtered=bool(query) or status is not None,
     )
+    if selected is not None:
+        st.button(
+            "영상 보기",
+            on_click=open_case_viewer,
+            args=(selected["case_id"],),
+        )
 
 
 def render_connected_cases(user, store, can_create):
