@@ -1,13 +1,14 @@
 import streamlit as st
 
 from case_ui import render_cases
+from viewer_ui import render_viewer
 
 
 def open_cases():
     st.session_state["pacs_page"] = "케이스"
 
 
-def render_ui():
+def render_ui(user=None):
     st.markdown(
         """
         <style>
@@ -25,58 +26,47 @@ def render_ui():
             padding-top: 3rem;
             max-width: 1400px;
         }
-
-        .pacs-viewer {
-            min-height: 420px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            background-color: #111827;
-            color: #aebccd;
-            border-radius: 16px;
-            padding: 24px;
-            text-align: center;
-        }
         </style>
         """,
         unsafe_allow_html=True,
     )
 
+    # ui.py를 단독 실행할 때는 전체 메뉴로 개발 화면을 확인한다.
+    can_read_cases = user is None or "case:read" in user.get("permissions", ())
+    pages = ["홈"]
+    if can_read_cases:
+        pages.extend(["케이스", "뷰어"])
+
+    if st.session_state.get("pacs_page") not in pages:
+        st.session_state["pacs_page"] = "홈"
+
     with st.sidebar:
         st.title("Web PACS")
-        st.caption("흉부 영상 검토")
+        if user is None:
+            st.caption("개발용 미리보기")
+        else:
+            st.caption(user.get("email", ""))
         st.divider()
-
-        page = st.radio(
-            "메뉴",
-            ["홈", "케이스", "뷰어"],
-            key="pacs_page",
-        )
+        page = st.radio("메뉴", pages, key="pacs_page")
 
     if page == "홈":
         st.title("흉부 영상 검토")
-        st.write("케이스를 선택하고 영상을 확인하세요.")
 
-        st.button(
-            "케이스 목록 보기",
-            type="primary",
-            on_click=open_cases,
-        )
+        if can_read_cases:
+            st.write("케이스를 선택하고 영상을 확인하세요.")
+            st.button(
+                "케이스 목록 보기",
+                type="primary",
+                on_click=open_cases,
+            )
+        else:
+            st.info("케이스 조회 권한이 없습니다.")
 
     elif page == "케이스":
         render_cases()
 
     elif page == "뷰어":
-        st.title("영상 뷰어")
-
-        st.markdown(
-            """
-            <div class="pacs-viewer">
-                케이스에서 확인할 영상을 선택하세요.
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        render_viewer()
 
 
 if __name__ == "__main__":
@@ -85,5 +75,4 @@ if __name__ == "__main__":
         page_icon="🩻",
         layout="wide",
     )
-
     render_ui()
