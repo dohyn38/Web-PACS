@@ -31,8 +31,11 @@ def render_ui(user=None):
         unsafe_allow_html=True,
     )
 
-    # ui.py를 단독 실행할 때는 전체 메뉴로 개발 화면을 확인한다.
-    can_read_cases = user is None or "case:read" in user.get("permissions", ())
+    demo_mode = user is None
+    permissions = () if demo_mode else user.get("permissions", ())
+    can_read_cases = demo_mode or "case:read" in permissions
+    can_create_cases = demo_mode or "case:create" in permissions
+
     pages = ["홈"]
     if can_read_cases:
         pages.extend(["케이스", "뷰어"])
@@ -42,7 +45,7 @@ def render_ui(user=None):
 
     with st.sidebar:
         st.title("Web PACS")
-        if user is None:
+        if demo_mode:
             st.caption("개발용 미리보기")
         else:
             st.caption(user.get("email", ""))
@@ -63,7 +66,7 @@ def render_ui(user=None):
             st.info("케이스 조회 권한이 없습니다.")
 
     elif page == "케이스":
-        render_cases()
+        render_cases(can_create=can_create_cases)
 
     elif page == "뷰어":
         render_viewer()
