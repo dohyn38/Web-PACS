@@ -64,6 +64,46 @@ def render_manual_roi(width, height, image_key):
         return {"x": x, "y": y, "width": roi_width, "height": roi_height}
 
 
+def render_dicom_upload(case_id):
+    images = st.session_state.setdefault("pacs_demo_images", {})
+    generations = st.session_state.setdefault("pacs_upload_generations", {})
+    generation = generations.get(case_id, 0)
+    upload_key = f"pacs_dicom_{case_id}_{generation}"
+
+    def update_image():
+        uploaded = st.session_state.get(upload_key)
+        if uploaded is None:
+            images.pop(case_id, None)
+        else:
+            images[case_id] = {
+                "name": uploaded.name,
+                "file_id": uploaded.file_id,
+                "data": uploaded.getvalue(),
+            }
+
+    def remove_image():
+        images.pop(case_id, None)
+        generations[case_id] = generation + 1
+
+    st.file_uploader(
+        "DICOM 파일 업로드",
+        type=["dcm"],
+        key=upload_key,
+        on_change=update_image,
+    )
+
+    image = images.get(case_id)
+    if image is not None:
+        st.text(f"현재 영상: {image['name']}")
+        st.button(
+            "이 케이스의 영상 제거",
+            key=f"pacs_remove_dicom_{case_id}",
+            on_click=remove_image,
+        )
+
+    return image
+
+
 def render_viewer(find_regions=None):
     """find_regions는 데이터셋 ID로 검증된 원본 픽셀 좌표 목록을 조회한다."""
     st.title("영상 뷰어")
@@ -82,14 +122,12 @@ def render_viewer(find_regions=None):
     case_id = st.selectbox("케이스 선택", list(cases_by_id), key=selection_key)
     st.caption(f"환자 ID · {cases_by_id[case_id]['patient_id']}")
 
-    uploaded = st.file_uploader(
-        "DICOM 파일 업로드", type=["dcm"], key=f"pacs_dicom_{case_id}"
-    )
-    if uploaded is None:
+    image = render_dicom_upload(case_id)
+    if image is None:
         return
 
     try:
-        dataset = pydicom.dcmread(io.BytesIO(uploaded.getvalue()))
+        dataset = pydicom.dcmread(io.BytesIO(image["data"]))
         pixels = dataset.pixel_array
     except (
         pydicom.errors.InvalidDicomError,
@@ -116,7 +154,7 @@ def render_viewer(find_regions=None):
 
     original = display.astype(np.uint8)
     height, width = original.shape
-    image_key = f"{case_id}_{uploaded.file_id}"
+    image_key = f"{case_id}_{image['file_id']}"
 
     region_key = f"pacs_region_{image_key}"
     zoom_key = f"pacs_zoom_{image_key}"
@@ -131,7 +169,7 @@ def render_viewer(find_regions=None):
 
     st.button("전체 영상으로 돌아가기", on_click=reset_view)
 
-    dataset_id = Path(uploaded.name).stem
+    dataset_id = Path(image["name"]).stem
     regions = []
 
     if find_regions is None:
@@ -173,7 +211,7 @@ def render_viewer(find_regions=None):
         viewport = np.s_[y:y + crop_height, x:x + crop_width]
 
     compare = st.checkbox("전후 비교", key=f"pacs_compare_{image_key}")
-    st.caption(f"{uploaded.name} · 원본 {width} × {height} · {zoom:.2f}배")
+    st.caption(f"{image['name']} · 원본 {width} × {height} · {zoom:.2f}배")
 
     original_view = draw_roi(original, roi) if roi is not None else original
     if not compare:
