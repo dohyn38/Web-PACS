@@ -1,5 +1,7 @@
 import streamlit as st
 
+from case_ui import render_cases
+
 
 def open_cases():
     st.session_state["pacs_page"] = "케이스"
@@ -62,9 +64,7 @@ def render_ui():
         )
 
     elif page == "케이스":
-        st.title("케이스")
-        st.caption("등록한 케이스를 검색하고 영상을 확인합니다.")
-        st.info("등록된 케이스가 없습니다.")
+        render_cases()
 
     elif page == "뷰어":
         st.title("영상 뷰어")
