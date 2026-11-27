@@ -1,7 +1,6 @@
 """교육용 PACS — C 영역(로그인·권한·검토 업무·기록) 확인용 화면.
 
-secrets.toml에 Firebase 설정이 있으면 실제 Firebase/Firestore를 쓰고,
-없으면 '데모 모드'(메모리 저장소, 앱 재시작 시 초기화)로 동작한다.
+Firebase Authentication 로그인 + Cloud Firestore 저장. 설정 방법은 README.md 참고.
 A가 만드는 전체 화면은 이 파일의 로그인/세션 구조를 그대로 가져다 쓰면 된다.
 """
 import uuid
@@ -14,42 +13,32 @@ from services import auth, guard, review
 from services.files import LocalFileStore
 from services.guard import AuthError, PermissionDenied
 from services.review import SaveFailed, ValidationError
-from services.store import FirestoreStore, MemoryStore
+from services.store import FirestoreStore
 
 st.set_page_config(page_title="교육용 PACS", layout="wide")
 EXPECTED = (AuthError, PermissionDenied, WorkflowError, ValidationError, SaveFailed)
 
-DEMO_ACCOUNTS = {
-    "reg1": ("registrar", "등록 담당자 (demo)"),
-    "rev1": ("reviewer", "검토 담당자 1 (demo)"),
-    "rev2": ("reviewer", "검토 담당자 2 (demo)"),
-    "adm1": ("admin", "관리 담당자 (demo)"),
-}
-
 
 @st.cache_resource
 def get_runtime():
+    """secrets.toml의 Firebase 설정으로 Firestore 연결. 설정이 없거나 틀리면 None."""
     try:
         sa = dict(st.secrets["firebase_service_account"])
         api_key = st.secrets["firebase_web_api_key"]
-    except Exception:
-        sa = api_key = None
-    if sa:
-        return {"demo": False, "store": FirestoreStore(auth.init_firebase(sa)),
+        return {"store": FirestoreStore(auth.init_firebase(sa)),
                 "api_key": api_key, "files": LocalFileStore("data/results")}
-    store = MemoryStore()
-    for uid, (role, _) in DEMO_ACCOUNTS.items():
-        store.create("users", uid, {"role": role, "email": f"{uid}@demo"})
-    reg = guard.make_user("reg1", "reg1@demo", roles.REGISTRAR)
-    adm = guard.make_user("adm1", "adm1@demo", roles.ADMIN)
-    review.create_case(reg, store, "PNEU-001", "Chest X-ray (RSNA 모의)")
-    review.create_case(reg, store, "PNEU-002", "Chest X-ray (RSNA 모의)")
-    review.assign_case(adm, store, "PNEU-002", "rev1")
-    return {"demo": True, "store": store, "api_key": None,
-            "files": LocalFileStore("data/results")}
+    except Exception:
+        return None
 
 
 rt = get_runtime()
+if rt is None:
+    st.title("교육용 PACS")
+    st.error("Firebase 설정을 찾을 수 없습니다. `.streamlit/secrets.toml`이 없거나 "
+             "형식이 올바르지 않습니다.")
+    st.markdown("README.md의 **Firebase 연결** 절차를 따라 `secrets.toml`을 만든 뒤 "
+                "앱을 다시 실행하세요.")
+    st.stop()
 store = rt["store"]
 
 
@@ -71,15 +60,6 @@ def guarded(fn, *args, success=None, **kwargs):
 def login_view():
     st.title("교육용 PACS")
     st.caption("교육용 모의 케이스 — 실제 환자 정보·진단 목적이 아닙니다.")
-    if rt["demo"]:
-        st.warning("데모 모드: Firebase 설정이 없어 메모리 저장소를 사용 중입니다.")
-        uid = st.selectbox("데모 계정", list(DEMO_ACCOUNTS),
-                           format_func=lambda u: DEMO_ACCOUNTS[u][1])
-        if st.button("로그인", type="primary"):
-            st.session_state["user"] = guard.make_user(
-                uid, f"{uid}@demo", DEMO_ACCOUNTS[uid][0])
-            st.rerun()
-        return
     with st.form("login"):
         email = st.text_input("이메일")
         pw = st.text_input("비밀번호", type="password")
@@ -95,15 +75,14 @@ if not user:
     login_view()
     st.stop()
 
-# 실제 모드: 매 실행마다 토큰·역할 재검증 (역할 변경/만료 반영)
-if not rt["demo"]:
-    try:
-        user = auth.revalidate(store, user)
-        st.session_state["user"] = user
-    except EXPECTED as e:
-        st.session_state.pop("user", None)
-        st.error(str(e))
-        st.stop()
+# 매 실행마다 토큰·역할 재검증 (역할 변경/만료 반영)
+try:
+    user = auth.revalidate(store, user)
+    st.session_state["user"] = user
+except EXPECTED as e:
+    st.session_state.pop("user", None)
+    st.error(str(e))
+    st.stop()
 
 with st.sidebar:
     st.subheader("로그인 정보")
