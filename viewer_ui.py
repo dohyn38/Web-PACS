@@ -6,7 +6,43 @@ import pydicom
 import streamlit as st
 
 
+def read_display_image(data):
+    dataset = pydicom.dcmread(io.BytesIO(data))
+    pixels = dataset.pixel_array
+    photometric = dataset.get("PhotometricInterpretation")
+
+    if pixels.ndim != 2 or photometric not in {"MONOCHROME1", "MONOCHROME2"}:
+        raise ValueError("한 장짜리 흑백 DICOM을 선택하세요.")
+
+    display = pixels.astype(np.float32)
+    display -= display.min()
+    peak = display.max()
+    if peak > 0:
+        display *= 255 / peak
+    if photometric == "MONOCHROME1":
+        display = 255 - display
+
+    return display.astype(np.uint8)
+
+
+def load_display_image(data, error_message):
+    try:
+        return read_display_image(data)
+    except (
+        pydicom.errors.InvalidDicomError,
+        AttributeError,
+        ValueError,
+        RuntimeError,
+        NotImplementedError,
+    ):
+        st.error(error_message)
+        return None
+
+
 def draw_roi(image, roi):
+    if roi is None:
+        return image
+
     marked = np.repeat(image[..., None], 3, axis=2)
     x, y = roi["x"], roi["y"]
     right = x + roi["width"]
@@ -104,8 +140,22 @@ def render_dicom_upload(case_id):
     return image
 
 
+def render_comparison(original, processed, roi, viewport, *, result_label):
+    if processed.shape != original.shape:
+        st.warning("전후 비교에는 원본과 같은 크기의 영상이 필요합니다.")
+        st.image(draw_roi(original, roi)[viewport], width="stretch", caption="원본")
+        return
+
+    before, after = st.columns(2)
+    before.image(draw_roi(original, roi)[viewport], width="stretch", caption="원본")
+    after.image(
+        draw_roi(processed, roi)[viewport],
+        width="stretch",
+        caption=result_label,
+    )
+
+
 def render_viewer(find_regions=None):
-    """find_regions는 데이터셋 ID로 검증된 원본 픽셀 좌표 목록을 조회한다."""
     st.title("영상 뷰어")
 
     cases = st.session_state.get("pacs_demo_cases", [])
@@ -126,36 +176,14 @@ def render_viewer(find_regions=None):
     if image is None:
         return
 
-    try:
-        dataset = pydicom.dcmread(io.BytesIO(image["data"]))
-        pixels = dataset.pixel_array
-    except (
-        pydicom.errors.InvalidDicomError,
-        AttributeError,
-        ValueError,
-        RuntimeError,
-        NotImplementedError,
-    ):
-        st.error("이 DICOM의 픽셀을 읽을 수 없습니다.")
+    original = load_display_image(
+        image["data"], "원본 DICOM을 읽을 수 없습니다. 한 장짜리 흑백 DICOM을 선택하세요."
+    )
+    if original is None:
         return
 
-    photometric = dataset.get("PhotometricInterpretation")
-    if pixels.ndim != 2 or photometric not in {"MONOCHROME1", "MONOCHROME2"}:
-        st.warning("현재는 한 장짜리 흑백 DICOM을 지원합니다.")
-        return
-
-    display = pixels.astype(np.float32)
-    display -= display.min()
-    peak = display.max()
-    if peak > 0:
-        display *= 255 / peak
-    if photometric == "MONOCHROME1":
-        display = 255 - display
-
-    original = display.astype(np.uint8)
     height, width = original.shape
     image_key = f"{case_id}_{image['file_id']}"
-
     region_key = f"pacs_region_{image_key}"
     zoom_key = f"pacs_zoom_{image_key}"
     x_key = f"pacs_view_x_{image_key}"
@@ -169,12 +197,11 @@ def render_viewer(find_regions=None):
 
     st.button("전체 영상으로 돌아가기", on_click=reset_view)
 
-    dataset_id = Path(image["name"]).stem
     regions = []
-
     if find_regions is None:
         st.caption("CSV 의심 영역 조회 기능을 연결하면 목록이 표시됩니다.")
     else:
+        dataset_id = Path(image["name"]).stem
         regions = find_regions(dataset_id, width, height)
         if not regions:
             st.info("이 영상에 연결된 CSV 의심 영역이 없습니다.")
@@ -213,20 +240,33 @@ def render_viewer(find_regions=None):
     compare = st.checkbox("전후 비교", key=f"pacs_compare_{image_key}")
     st.caption(f"{image['name']} · 원본 {width} × {height} · {zoom:.2f}배")
 
-    original_view = draw_roi(original, roi) if roi is not None else original
     if not compare:
-        st.image(original_view[viewport], width="stretch")
+        st.image(draw_roi(original, roi)[viewport], width="stretch")
+        return
+
+    comparison_file = st.file_uploader(
+        "비교용 DICOM 파일 · 화면 테스트",
+        type=["dcm"],
+        key=f"pacs_comparison_{image_key}",
+        help="같은 원본의 결과 영상을 사용하세요. 화면은 두 영상의 픽셀 좌표를 그대로 맞춥니다.",
+    )
+    if comparison_file is not None:
+        processed = load_display_image(
+            comparison_file.getvalue(), "비교용 DICOM을 읽을 수 없습니다."
+        )
+        if processed is None:
+            st.image(draw_roi(original, roi)[viewport], width="stretch", caption="원본")
+            return
+
+        render_comparison(
+            original, processed, roi, viewport, result_label="비교용 DICOM"
+        )
         return
 
     brightness = st.slider(
         "미리보기 밝기", -80, 80, 30, key=f"pacs_brightness_{image_key}"
     )
-    preview = np.clip(original.astype(np.int16) + brightness, 0, 255)
-    preview = preview.astype(np.uint8)
-    preview_view = draw_roi(preview, roi) if roi is not None else preview
-
-    before, after = st.columns(2)
-    before.image(original_view[viewport], width="stretch", caption="원본")
-    after.image(
-        preview_view[viewport], width="stretch", caption="밝기 조절 미리보기"
+    preview = np.clip(original.astype(np.int16) + brightness, 0, 255).astype(np.uint8)
+    render_comparison(
+        original, preview, roi, viewport, result_label="밝기 조절 미리보기"
     )
