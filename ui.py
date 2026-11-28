@@ -64,7 +64,7 @@ def open_page(page):
     st.session_state["pacs_page"] = page
 
 
-def render_sidebar(pages, active_page, user):
+def render_sidebar(pages, allowed_pages, active_page, user):
     with st.sidebar:
         st.markdown((UI_ASSETS / "brand.html").read_text(encoding="utf-8"), unsafe_allow_html=True)
         if user and user.get("email"):
@@ -76,6 +76,7 @@ def render_sidebar(pages, active_page, user):
                 page,
                 icon=PAGE_ICONS[page],
                 key=f"pacs_nav_{page}",
+                disabled=page not in allowed_pages,
                 type="primary" if page == active_page else "secondary",
                 width="stretch",
                 on_click=open_page,
@@ -83,7 +84,7 @@ def render_sidebar(pages, active_page, user):
             )
 
 
-def render_home(pages):
+def render_home(pages, allowed_pages):
     home_html = (UI_ASSETS / "home.html").read_text(encoding="utf-8")
     home_icon = PAGE_ICONS["홈"].removeprefix(":material/").removesuffix(":")
     st.markdown(home_html.format(home_icon=home_icon), unsafe_allow_html=True)
@@ -108,7 +109,8 @@ def render_home(pages):
                 st.button(
                     "열기",
                     icon=":material/arrow_forward:",
-                    help=f"{page} 페이지 열기",
+                    help=f"{page} 페이지 열기" if page in allowed_pages else "현재 역할에서 사용할 수 없습니다.",
+                    disabled=page not in allowed_pages,
                     key=f"pacs_home_{page}",
                     width="stretch",
                     on_click=open_page,
@@ -121,28 +123,35 @@ def render_ui(user=None, *, store=None, find_regions=None):
 
     demo = user is None
     permissions = () if demo else user.get("permissions", ())
-    pages = ["홈"]
+    pages = ["홈", REGISTER_PAGE, VIEWER_PAGE, SEARCH_PAGE]
+    allowed_pages = {"홈"}
     if demo or "case:create" in permissions:
-        pages.append(REGISTER_PAGE)
-    if demo:
-        pages.append(VIEWER_PAGE)
+        allowed_pages.add(REGISTER_PAGE)
+    if demo or "review:start" in permissions:
+        allowed_pages.add(VIEWER_PAGE)
     if demo or "case:read" in permissions:
-        pages.append(SEARCH_PAGE)
+        allowed_pages.add(SEARCH_PAGE)
 
     page = st.session_state.get("pacs_page", "홈")
-    if page not in pages:
+    if page not in allowed_pages:
         page = "홈"
         st.session_state["pacs_page"] = page
 
-    render_sidebar(pages, page, user)
+    render_sidebar(pages, allowed_pages, page, user)
 
     if page == "홈":
-        render_home(pages)
+        render_home(pages, allowed_pages)
     elif page == REGISTER_PAGE:
         render_case_registration(user=user, store=store)
     elif page == VIEWER_PAGE:
         lookup = find_regions if find_regions is not None else get_demo_region_lookup()
-        render_viewer(find_regions=lookup)
+        if demo:
+            render_viewer(find_regions=lookup)
+        elif store is not None:
+            from connected_ui import render_connected_viewer
+
+            st.title(f"{PAGE_ICONS[VIEWER_PAGE]} {VIEWER_PAGE}")
+            render_connected_viewer(user, store, lookup)
     elif page == SEARCH_PAGE:
         render_case_search(user=user, store=store)
 

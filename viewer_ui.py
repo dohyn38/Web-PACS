@@ -153,6 +153,7 @@ def render_review_memos(case_key, *, location, list_height=240):
 
 def select_csv_roi(image_name, image_key, width, height, find_regions, previous):
     if find_regions is None:
+        st.caption("CSV 의심 영역 보기 · 라벨 파일을 불러오지 못했습니다.")
         return None
 
     regions = [
@@ -160,7 +161,7 @@ def select_csv_roi(image_name, image_key, width, height, find_regions, previous)
         if valid_roi(roi, width, height)
     ]
     if not regions:
-        st.caption("이 영상에 연결된 CSV 의심 영역이 없습니다.")
+        st.caption("CSV 의심 영역 보기 · 이 DICOM 파일명에 해당하는 유효한 의심 영역이 없습니다.")
         return None
 
     key = f"pacs_region_{image_key}"
@@ -213,7 +214,7 @@ def encode_png(image):
     return buffer.getvalue()
 
 
-def save_view_record(case_key, image_name, settings, left, right):
+def make_saved_view(left, right):
     saved_image = Image.fromarray(left)
     if right is not None:
         width, height = saved_image.size
@@ -222,6 +223,10 @@ def save_view_record(case_key, image_name, settings, left, right):
         comparison.paste(Image.fromarray(right), (width + 8, 0))
         saved_image = comparison
 
+    return saved_image
+
+
+def save_view_record(case_key, image_name, settings, left, right):
     records = st.session_state.setdefault("pacs_demo_saved_views", {})
     records.setdefault(case_key, []).append({
         **settings,
@@ -229,20 +234,25 @@ def save_view_record(case_key, image_name, settings, left, right):
         "manual_roi": dict(settings["manual_roi"]) if settings["manual_roi"] else None,
         "image_name": image_name,
         "saved_at": datetime.now(timezone.utc).isoformat(),
-        "png": encode_png(saved_image),
+        "png": encode_png(make_saved_view(left, right)),
     })
 
 
-def render_save_controls(image_key, case_key, image_name, settings, left, right):
+def render_save_controls(image_key, case_key, image_name, settings, left, right, save_result, save_disabled_reason):
     with st.container(horizontal=True, vertical_alignment="center", gap="small"):
         if st.button(
             "현재 영상 화면 저장",
             key=f"pacs_save_{image_key}",
             type="primary",
+            disabled=save_disabled_reason is not None,
+            help=save_disabled_reason,
             width="content",
         ):
-            save_view_record(case_key, image_name, settings, left, right)
-            st.markdown(":green[저장됐습니다.]")
+            if save_result is None:
+                save_view_record(case_key, image_name, settings, left, right)
+                st.markdown(":green[저장됐습니다.]")
+            elif save_result(settings, left, right):
+                st.markdown(":green[저장됐습니다.]")
 
 
 def crop_size(width, height, zoom):
@@ -302,7 +312,8 @@ def render_smooth_image(left, right, zoom, x, y, drag_mode, image_key, settings,
     )
 
 
-def render_image_panel(original, image, case_key, find_regions):
+def render_image_panel(original, image, case_key, find_regions, *,
+                       save_result=None, save_disabled_reason=None):
     height, width = original.shape
     image_key = f"{case_widget_key(case_key)}_{image['file_id']}"
     canvas_key = f"pacs_smooth_canvas_{image_key}"
@@ -436,7 +447,10 @@ def render_image_panel(original, image, case_key, find_regions):
             )
 
         with save_column:
-            render_save_controls(image_key, case_key, image["name"], settings, left, right)
+            render_save_controls(
+                image_key, case_key, image["name"], settings, left, right,
+                save_result, save_disabled_reason,
+            )
 
         render_smooth_image(
             full_left, full_right, zoom, x, y, drag_mode, image_key, settings,

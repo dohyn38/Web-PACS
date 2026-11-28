@@ -90,7 +90,9 @@ def render_case_registration(*, user=None, store=None):
         elif store is None:
             st.error("케이스 저장소가 연결되지 않았습니다.")
         else:
-            st.info("로그인 모드에서 환자별로 등록하려면 환자 저장 연결이 필요합니다.")
+            from connected_ui import render_intake
+
+            render_intake(user, store, EXAM_TYPES)
         return
 
     patients, cases = get_demo_patient_data()
@@ -287,9 +289,11 @@ def render_case_search(*, user=None, store=None):
         cases = get_connected_cases(user, store)
         if cases is None:
             return
+        cases = [
+            {**case, "patient_id": case.get("patient_id") or "환자 ID 미등록"}
+            for case in cases
+        ]
         patient_ids = list(group_cases_by_patient(cases))
-        if cases and not patient_ids:
-            st.info("현재 저장된 케이스에 환자 ID가 없어 환자별로 조회할 수 없습니다.")
 
     query = st.text_input(
         "환자 ID 검색", placeholder="예: P001", key="pacs_patient_search"
@@ -353,7 +357,8 @@ def render_patient_case_list(cases, user, store):
             identity, status_col, action = st.columns(
                 [3, 1, 1.3], vertical_alignment="center"
             )
-            identity.text(f"{case['case_id']} · {exam_label(case)}")
+            case_name = case.get("case_name", case["case_id"])
+            identity.text(f"{case_name} · {exam_label(case)}")
             identity.caption(f"등록 · {format_time(case.get('registered_at'))}")
             status_col.badge(label, color=color)
             action.button(
@@ -398,15 +403,20 @@ def render_case_detail(case, user, store):
         render_summary_report(case_key)
         return
 
-    if "history:read" in user.get("permissions", ()):
-        render_connected_history(case["case_id"], user, store)
-    if case.get("report"):
-        st.markdown("**요약 리포트**")
-        st.text(case["report"].get("summary", ""))
+    from connected_ui import render_connected_case_detail
+
+    render_connected_case_detail(case, user, store)
 
 
 def render_demo_image_detail(case_key):
     image = st.session_state.get("pacs_demo_images", {}).get(case_key)
+    state = st.session_state.get("pacs_demo_view_records", {}).get(case_key, {})
+    render_image_detail(
+        image, state, lambda: render_review_memos(case_key, location="search_detail", list_height=220),
+    )
+
+
+def render_image_detail(image, state, render_memos):
     photo, details = st.columns([3, 2], gap="medium")
     csv_roi = None
     manual_roi = None
@@ -425,9 +435,6 @@ def render_demo_image_detail(case_key):
                 st.warning("이 DICOM의 미리보기를 표시할 수 없습니다.")
             else:
                 height, width = original.shape
-                state = st.session_state.get("pacs_demo_view_records", {}).get(
-                    case_key, {}
-                )
                 if state.get("file_id") == image["file_id"]:
                     csv_value = state.get("csv_roi")
                     manual_value = state.get("manual_roi")
@@ -448,7 +455,7 @@ def render_demo_image_detail(case_key):
             show_roi_coordinates("청록색 · CSV 의심 영역", csv_roi)
             show_roi_coordinates("빨간색 · 직접 지정한 ROI", manual_roi)
 
-        render_review_memos(case_key, location="search_detail", list_height=220)
+        render_memos()
 
 
 def show_roi_coordinates(label, roi):
@@ -458,9 +465,10 @@ def show_roi_coordinates(label, roi):
     st.text(f"{label} · X {roi['x']}, Y {roi['y']} · {roi['width']} × {roi['height']} px")
 
 
-def render_saved_views(case_key):
+def render_saved_views(case_key=None, *, records=None):
     st.markdown("**영상 화면 저장 기록**")
-    records = st.session_state.get("pacs_demo_saved_views", {}).get(case_key, [])
+    if records is None:
+        records = st.session_state.get("pacs_demo_saved_views", {}).get(case_key, [])
     if not records:
         st.caption("저장된 영상 화면이 없습니다.")
         return
@@ -481,7 +489,7 @@ def render_saved_views(case_key):
             show_roi_coordinates("CSV 의심 영역", record.get("csv_roi"))
             show_roi_coordinates("직접 지정한 ROI", record.get("manual_roi"))
 
-            if record.get("compare"):
+            if record.get("compare") and record.get("paired", True):
                 st.caption("왼쪽 원본 · 오른쪽 밝기 미리보기")
             if record.get("csv_roi") or record.get("manual_roi"):
                 if record.get("roi_palette") == "teal-red":
@@ -490,7 +498,11 @@ def render_saved_views(case_key):
                     st.caption("보라색 · CSV 의심 영역 / 빨간색 · 직접 지정한 ROI")
                 else:
                     st.caption("이 저장본에는 저장 당시의 ROI 색상이 표시됩니다.")
-            st.image(record["png"], width="stretch")
+            preview = record["png"]
+            if callable(preview):
+                preview = preview()
+            if preview is not None:
+                st.image(preview, width="stretch")
 
 
 def render_summary_report(case_key):
