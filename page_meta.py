@@ -12,7 +12,7 @@ PAGE_ICONS = {
 
 STATUSES = {
     "received": ("접수", "blue"),
-    "assigned": ("배정됨", "blue"),
+    "assigned": ("배정됨", "violet"),
     "in_review": ("검토 중", "orange"),
     "completed": ("완료", "green"),
 }
