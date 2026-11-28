@@ -8,3 +8,16 @@ PAGE_ICONS = {
     VIEWER_PAGE: ":material/center_focus_strong:",
     SEARCH_PAGE: ":material/search:",
 }
+
+
+STATUSES = {
+    "received": ("접수", "blue"),
+    "assigned": ("배정됨", "blue"),
+    "in_review": ("검토 중", "orange"),
+    "completed": ("완료", "green"),
+}
+
+
+def case_status_display(case):
+    status = case.get("status") or "received"
+    return STATUSES.get(status, (status, "gray"))

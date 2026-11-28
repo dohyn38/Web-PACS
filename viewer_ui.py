@@ -10,7 +10,7 @@ import pydicom
 import streamlit as st
 from PIL import Image
 
-from page_meta import PAGE_ICONS, VIEWER_PAGE
+from page_meta import PAGE_ICONS, VIEWER_PAGE, case_status_display
 
 
 KST = timezone(timedelta(hours=9), name="KST")
@@ -99,46 +99,6 @@ def draw_rois(image, csv_roi, manual_roi):
         marked[y:bottom, right - line:right] = color
 
     return marked
-
-
-def render_dicom_upload(case_key):
-    images = st.session_state.setdefault("pacs_demo_images", {})
-    widget_key = case_widget_key(case_key)
-    upload_key = f"pacs_dicom_{widget_key}"
-    error_key = f"pacs_dicom_error_{widget_key}"
-
-    def update_image():
-        uploaded = st.session_state.get(upload_key)
-        st.session_state.pop(error_key, None)
-        if uploaded is None:
-            images.pop(case_key, None)
-            return
-
-        data = uploaded.getvalue()
-        try:
-            display = read_display_image(data)
-        except ValueError as error:
-            st.session_state[error_key] = str(error)
-            return
-
-        images[case_key] = {
-            "name": uploaded.name,
-            "file_id": uploaded.file_id,
-            "data": data,
-            "display": display,
-            "uploaded_at": datetime.now(timezone.utc).isoformat(),
-        }
-
-    st.file_uploader(
-        "DICOM 파일 업로드", type=["dcm"], key=upload_key, on_change=update_image
-    )
-    if error_key in st.session_state:
-        st.warning(st.session_state[error_key])
-
-    image = images.get(case_key)
-    if image is not None:
-        st.text(f"현재 영상: {image['name']}")
-    return image
 
 
 def get_case_memos(case_key):
@@ -530,7 +490,8 @@ def render_viewer(find_regions=None):
     def case_label(key):
         case = cases_by_key[key]
         exam = (case.get("exam_type") or "X-ray").replace("X선", "X-ray")
-        return f"{case['case_id']} · {exam}"
+        label, _ = case_status_display(case)
+        return f"[{label}] {case['case_id']} · {exam}"
 
     case_key = st.selectbox(
         "검사 케이스 선택", case_keys, index=None, format_func=case_label,
@@ -539,8 +500,14 @@ def render_viewer(find_regions=None):
     if case_key is None:
         return
 
-    image = render_dicom_upload(case_key)
-    if image is not None:
+    label, color = case_status_display(cases_by_key[case_key])
+    st.badge(label, color=color)
+
+    image = st.session_state.get("pacs_demo_images", {}).get(case_key)
+    if image is None:
+        st.info("등록된 원본 영상이 없습니다. 케이스 접수 화면에서 DICOM을 등록하세요.")
+    else:
+        st.text(f"현재 영상: {image['name']}")
         try:
             if "display" not in image:
                 image["display"] = read_display_image(image["data"])

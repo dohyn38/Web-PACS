@@ -1,9 +1,17 @@
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import streamlit as st
 
-from page_meta import PAGE_ICONS, REGISTER_PAGE, SEARCH_PAGE, VIEWER_PAGE
+from page_meta import (
+    PAGE_ICONS,
+    REGISTER_PAGE,
+    SEARCH_PAGE,
+    VIEWER_PAGE,
+    STATUSES,
+    case_status_display,
+)
 from viewer_ui import (
     case_storage_key,
     draw_rois,
@@ -16,12 +24,6 @@ from viewer_ui import (
 
 EXAM_TYPES = ("X-ray", "CT", "MRI", "초음파", "기타")
 KST = timezone(timedelta(hours=9), name="KST")
-STATUSES = {
-    "received": ("접수", "gray"),
-    "assigned": ("배정됨", "blue"),
-    "in_review": ("검토 중", "orange"),
-    "completed": ("완료", "green"),
-}
 
 
 def now_iso():
@@ -140,11 +142,40 @@ def render_case_registration(*, user=None, store=None):
         )
 
 
+def render_patient_status(cases):
+    if not cases:
+        st.badge("검사 없음", color="gray")
+        return
+
+    counts = Counter(case.get("status") or "received" for case in cases)
+    with st.container(horizontal=True, gap="xsmall"):
+        for status, (label, color) in STATUSES.items():
+            if status in counts:
+                st.badge(f"{label} {counts[status]}건", color=color)
+        other_count = sum(count for status, count in counts.items() if status not in STATUSES)
+        if other_count:
+            st.badge(f"기타 {other_count}건", color="gray")
+
+
+def register_demo_dicom(images, case_key, uploaded):
+    data = uploaded.getvalue()
+    display = read_display_image(data)
+    images[case_key] = {
+        "name": uploaded.name,
+        "file_id": uploaded.file_id,
+        "data": data,
+        "display": display,
+        "uploaded_at": now_iso(),
+    }
+
+
 def render_patient_case_registration(patient_id, cases, patient_cases):
+    images = st.session_state.setdefault("pacs_demo_images", {})
     with st.form(f"pacs_case_registration_{patient_id}"):
         case_id = st.text_input("케이스명", placeholder="C001").strip()
         exam_type = st.selectbox("검사 구분", EXAM_TYPES)
-        submitted = st.form_submit_button("검사 케이스 추가", type="primary")
+        uploaded = st.file_uploader("DICOM 원본 (.dcm)", type=["dcm"])
+        submitted = st.form_submit_button("영상과 함께 케이스 접수", type="primary")
 
     if submitted:
         if not case_id:
@@ -154,6 +185,8 @@ def render_patient_case_registration(patient_id, cases, patient_cases):
             for case in patient_cases
         ):
             st.warning("이 환자에게 이미 같은 이름의 케이스가 있습니다.")
+        elif uploaded is None:
+            st.warning("접수할 DICOM 원본을 선택하세요.")
         else:
             case = {
                 "case_id": case_id,
@@ -163,25 +196,51 @@ def render_patient_case_registration(patient_id, cases, patient_cases):
                 "status": "received",
                 "registered_at": now_iso(),
             }
-            cases.append(case)
-            patient_cases = [*patient_cases, case]
-            st.success(f"{patient_id} 환자에 {case_id} 검사를 추가했습니다.")
+            try:
+                register_demo_dicom(images, case_storage_key(case), uploaded)
+            except ValueError as error:
+                st.warning(str(error))
+            else:
+                cases.append(case)
+                patient_cases = [*patient_cases, case]
+                st.success(f"{patient_id} 환자의 {case_id} 케이스를 접수했습니다.")
 
     st.markdown("**이 환자의 검사 케이스**")
-    if not patient_cases:
-        st.caption("아직 등록된 검사가 없습니다.")
+    render_patient_status(patient_cases)
 
     for case in reversed(patient_cases):
         case_key = case_storage_key(case)
-        info, action = st.columns([3, 1], vertical_alignment="center")
-        info.text(f"{case['case_id']} · {exam_label(case)}")
-        info.caption(format_time(case.get("registered_at")))
-        action.button(
-            "영상 등록·열기",
-            key=f"pacs_register_open_{case_key!r}",
-            on_click=open_case_viewer,
-            args=(case_key,),
-        )
+        with st.container(border=True):
+            info, status, action = st.columns([3, 1, 1.5], vertical_alignment="center")
+            label, color = case_status_display(case)
+            info.text(f"{case['case_id']} · {exam_label(case)}")
+            info.caption(format_time(case.get("registered_at")))
+            status.badge(label, color=color)
+
+            if case_key in images:
+                action.button(
+                    "영상처리 열기",
+                    key=f"pacs_register_open_{case_key!r}",
+                    on_click=open_case_viewer,
+                    args=(case_key,),
+                    width="stretch",
+                )
+            else:
+                action.caption("원본 영상 미등록")
+                with st.form(f"pacs_attach_original_{case_key!r}"):
+                    original = st.file_uploader(
+                        f"{case['case_id']} DICOM 원본 (.dcm)", type=["dcm"]
+                    )
+                    if st.form_submit_button("원본 영상 등록"):
+                        if original is None:
+                            st.warning("등록할 DICOM 원본을 선택하세요.")
+                        else:
+                            try:
+                                register_demo_dicom(images, case_key, original)
+                            except ValueError as error:
+                                st.warning(str(error))
+                            else:
+                                st.rerun()
 
 
 def get_connected_cases(user, store):
@@ -256,7 +315,7 @@ def render_case_search(*, user=None, store=None):
         is_open = selected == patient_id
 
         with st.container(border=True, key=f"pacs_case_card_patient_{index}"):
-            identity, count = st.columns([3, 1], vertical_alignment="center")
+            identity, status = st.columns([3, 2], vertical_alignment="center")
             identity.button(
                 f"환자 ID : {patient_id}",
                 key=f"pacs_search_patient_{patient_id}",
@@ -265,7 +324,8 @@ def render_case_search(*, user=None, store=None):
                 on_click=toggle_patient,
                 args=(patient_id,),
             )
-            count.caption(f"검사 {len(patient_cases)}건")
+            with status:
+                render_patient_status(patient_cases)
 
             if is_open:
                 st.divider()
@@ -285,8 +345,7 @@ def render_patient_case_list(cases, user, store):
 
     for index, case in enumerate(ordered):
         case_key = case_storage_key(case) if user is None else case["case_id"]
-        status = case.get("status", "received")
-        label, color = STATUSES.get(status, (status, "gray"))
+        label, color = case_status_display(case)
         is_open = selected == case_key
         card_state = "open" if is_open else "closed"
 
@@ -310,9 +369,23 @@ def render_patient_case_list(cases, user, store):
                 render_case_detail(case, user, store)
 
 
+def update_demo_case_completion(case, checkbox_key):
+    completed = st.session_state[checkbox_key]
+    case["status"] = "completed" if completed else "received"
+
+
 def render_case_detail(case, user, store):
     if user is None:
         case_key = case_storage_key(case)
+        checkbox_key = f"pacs_case_completed_{(case.get('patient_id'), case_key)!r}"
+        with st.container(border=True, key="pacs_completion_panel"):
+            st.checkbox(
+                "**검토 완료**",
+                value=case.get("status") == "completed",
+                key=checkbox_key,
+                on_change=update_demo_case_completion,
+                args=(case, checkbox_key),
+            )
         render_demo_image_detail(case_key)
         render_saved_views(case_key)
         st.button(
