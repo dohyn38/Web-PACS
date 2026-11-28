@@ -1,175 +1,462 @@
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
 import streamlit as st
 
+from page_meta import PAGE_ICONS, REGISTER_PAGE, SEARCH_PAGE, VIEWER_PAGE
+from viewer_ui import (
+    case_storage_key,
+    draw_rois,
+    read_display_image,
+    render_review_memos,
+    render_roi_legend,
+    valid_roi,
+)
 
-STATUS_LABELS = {
-    None: "전체",
-    "received": "접수",
-    "assigned": "배정됨",
-    "in_review": "검토 중",
-    "completed": "완료",
+
+EXAM_TYPES = ("X-ray", "CT", "MRI", "초음파", "기타")
+KST = timezone(timedelta(hours=9), name="KST")
+STATUSES = {
+    "received": ("접수", "gray"),
+    "assigned": ("배정됨", "blue"),
+    "in_review": ("검토 중", "orange"),
+    "completed": ("완료", "green"),
 }
 
 
-def open_case_viewer(case_id):
-    st.session_state["pacs_viewer_pending_case"] = case_id
-    st.session_state["pacs_page"] = "뷰어"
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
 
 
-def render_cases(*, can_create=False, user=None, store=None):
-    st.title("케이스")
+def format_time(value):
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return "—"
 
-    if user is None:
-        render_demo_cases(can_create)
-    elif store is None:
-        st.error("케이스 저장소가 연결되지 않았습니다.")
-    else:
-        render_connected_cases(user, store, can_create)
-
-
-def render_filters(placeholder, key_prefix):
-    search_col, status_col = st.columns([2, 1])
-    query = search_col.text_input(
-        "케이스 검색", placeholder=placeholder, key=f"{key_prefix}_query"
-    ).strip()
-    status = status_col.selectbox(
-        "진행 상태",
-        options=list(STATUS_LABELS),
-        format_func=STATUS_LABELS.__getitem__,
-        key=f"{key_prefix}_status",
-    )
-    return query, status
+    if not isinstance(value, datetime) or value.tzinfo is None:
+        return "—"
+    return value.astimezone(KST).strftime("%Y-%m-%d %H:%M:%S KST")
 
 
-def render_case_form(key, field_label, placeholder):
-    with st.expander("새 케이스 등록"):
-        with st.form(key):
-            case_id = st.text_input("케이스 ID", placeholder="case_001")
-            field_value = st.text_input(field_label, placeholder=placeholder)
-            submitted = st.form_submit_button("등록", type="primary")
-    return submitted, case_id.strip(), field_value.strip()
+def format_brightness(settings):
+    brightness = settings.get("brightness")
+    if brightness is not None:
+        return f"{brightness:+d}"
+    if settings.get("compare") is False:
+        return "미적용 (전후 비교 꺼짐)"
+    return "기록 없음"
 
 
-def render_case_list(cases, field, field_label, key_prefix, *, filtered):
-    if not cases:
-        message = (
-            "검색 조건에 맞는 케이스가 없습니다."
-            if filtered
-            else "표시할 케이스가 없습니다."
-        )
-        st.info(message)
-        return None
-
-    rows = []
-    for case in cases:
-        status = case.get("status", "received")
-        rows.append({
-            "케이스 ID": case["case_id"],
-            field_label: case[field],
-            "상태": STATUS_LABELS.get(status, status),
-        })
-    st.table(rows)
-
-    cases_by_id = {case["case_id"]: case for case in cases}
-    selected_id = st.selectbox(
-        "상세 보기",
-        options=list(cases_by_id),
-        index=None,
-        placeholder="케이스를 선택하세요",
-        key=f"{key_prefix}_selected_case",
-    )
-    if selected_id is None:
-        return None
-
-    case = cases_by_id[selected_id]
-    status = case.get("status", "received")
-    st.subheader(f"케이스 {selected_id}")
-    st.text(f"{field_label}: {case[field]}")
-    st.text(f"상태: {STATUS_LABELS.get(status, status)}")
-    return case
+def exam_label(case):
+    return (case.get("exam_type") or "X-ray").replace("X선", "X-ray")
 
 
-def render_demo_cases(can_create):
-    st.caption("개발용 케이스를 등록하고 검색합니다.")
+def open_case_viewer(case_key):
+    st.session_state["pacs_viewer_pending_case"] = case_key
+    st.session_state["pacs_page"] = VIEWER_PAGE
+
+
+def get_demo_patient_data():
+    patients = st.session_state.setdefault("pacs_demo_patients", {})
     cases = st.session_state.setdefault("pacs_demo_cases", [])
 
-    if can_create:
-        submitted, case_id, patient_id = render_case_form(
-            "pacs_demo_case_form", "환자 ID", "patient_001"
-        )
+    for case in cases:
+        patient_id = case.get("patient_id")
+        if patient_id:
+            patients.setdefault(patient_id, {"patient_id": patient_id})
+
+    return patients, cases
+
+
+def group_cases_by_patient(cases):
+    groups = {}
+    for case in cases:
+        patient_id = case.get("patient_id")
+        if patient_id:
+            groups.setdefault(patient_id, []).append(case)
+    return groups
+
+
+def render_case_registration(*, user=None, store=None):
+    st.title(f"{PAGE_ICONS[REGISTER_PAGE]} {REGISTER_PAGE}")
+
+    if user is not None:
+        if "case:create" not in user.get("permissions", ()):
+            st.warning("케이스 등록 권한이 없습니다.")
+        elif store is None:
+            st.error("케이스 저장소가 연결되지 않았습니다.")
+        else:
+            st.info("로그인 모드에서 환자별로 등록하려면 환자 저장 연결이 필요합니다.")
+        return
+
+    patients, cases = get_demo_patient_data()
+    patient_key = "pacs_registration_patient"
+
+    with st.container(border=True):
+        st.subheader("환자 접수")
+        with st.form("pacs_patient_registration", clear_on_submit=True):
+            patient_id = st.text_input("환자 ID", placeholder="P001").strip()
+            submitted = st.form_submit_button("환자 등록", type="primary")
+
         if submitted:
-            if not case_id or not patient_id:
-                st.warning("케이스 ID와 환자 ID를 모두 입력하세요.")
-            elif any(case["case_id"] == case_id for case in cases):
-                st.warning("이미 등록된 케이스 ID입니다.")
+            if not patient_id:
+                st.warning("환자 ID를 입력하세요.")
             else:
-                cases.append({
-                    "case_id": case_id,
-                    "patient_id": patient_id,
-                    "status": "received",
-                })
-                st.success(f"{case_id} 케이스를 등록했습니다.")
+                existing = next(
+                    (
+                        key for key in patients
+                        if key.casefold() == patient_id.casefold()
+                    ),
+                    None,
+                )
+                if existing is not None:
+                    st.session_state[patient_key] = existing
+                    st.info("이미 등록된 환자입니다. 아래에서 검사 케이스를 추가하세요.")
+                else:
+                    patients[patient_id] = {
+                        "patient_id": patient_id,
+                        "registered_at": now_iso(),
+                    }
+                    st.session_state[patient_key] = patient_id
+                    st.success(f"{patient_id} 환자를 등록했습니다.")
 
-    query, status = render_filters("케이스 ID 또는 환자 ID", "pacs_demo")
-    search = query.casefold()
-    matches = [
-        case for case in cases
-        if (status is None or case.get("status", "received") == status)
-        and (
-            search in case["case_id"].casefold()
-            or search in case["patient_id"].casefold()
+    if not patients:
+        st.info("환자를 먼저 등록하세요.")
+        return
+
+    groups = group_cases_by_patient(cases)
+    with st.container(border=True):
+        st.subheader("검사 케이스 추가")
+        patient_id = st.selectbox(
+            "환자 선택",
+            sorted(patients, key=str.casefold),
+            format_func=lambda key: f"{key} · 검사 {len(groups.get(key, []))}건",
+            key=patient_key,
         )
-    ]
+        render_patient_case_registration(
+            patient_id, cases, groups.get(patient_id, [])
+        )
 
-    selected = render_case_list(
-        matches, "patient_id", "환자 ID", "pacs_demo",
-        filtered=bool(query) or status is not None,
-    )
-    if selected is not None:
-        st.button(
-            "영상 보기",
+
+def render_patient_case_registration(patient_id, cases, patient_cases):
+    with st.form(f"pacs_case_registration_{patient_id}"):
+        case_id = st.text_input("케이스명", placeholder="C001").strip()
+        exam_type = st.selectbox("검사 구분", EXAM_TYPES)
+        submitted = st.form_submit_button("검사 케이스 추가", type="primary")
+
+    if submitted:
+        if not case_id:
+            st.warning("케이스명을 입력하세요.")
+        elif any(
+            case["case_id"].casefold() == case_id.casefold()
+            for case in patient_cases
+        ):
+            st.warning("이 환자에게 이미 같은 이름의 케이스가 있습니다.")
+        else:
+            case = {
+                "case_id": case_id,
+                "storage_id": uuid4().hex,
+                "patient_id": patient_id,
+                "exam_type": exam_type,
+                "status": "received",
+                "registered_at": now_iso(),
+            }
+            cases.append(case)
+            patient_cases = [*patient_cases, case]
+            st.success(f"{patient_id} 환자에 {case_id} 검사를 추가했습니다.")
+
+    st.markdown("**이 환자의 검사 케이스**")
+    if not patient_cases:
+        st.caption("아직 등록된 검사가 없습니다.")
+
+    for case in reversed(patient_cases):
+        case_key = case_storage_key(case)
+        info, action = st.columns([3, 1], vertical_alignment="center")
+        info.text(f"{case['case_id']} · {exam_label(case)}")
+        info.caption(format_time(case.get("registered_at")))
+        action.button(
+            "영상 등록·열기",
+            key=f"pacs_register_open_{case_key!r}",
             on_click=open_case_viewer,
-            args=(selected["case_id"],),
+            args=(case_key,),
         )
 
 
-def render_connected_cases(user, store, can_create):
+def get_connected_cases(user, store):
     from services import guard, review
 
-    if can_create:
-        submitted, case_id, exam_type = render_case_form(
-            "pacs_connected_case_form", "검사 구분", "흉부 X선"
-        )
-        if submitted:
-            try:
-                case = review.create_case(user, store, case_id, exam_type)
-            except (guard.PermissionDenied, review.ValidationError) as error:
-                st.warning(str(error))
-            except Exception:
-                st.error("케이스 등록 완료 여부를 확인할 수 없습니다. 목록을 확인하세요.")
-            else:
-                st.success(f"{case['case_id']} 케이스를 등록했습니다.")
-
-    query, status = render_filters("케이스 ID 또는 검사 구분", "pacs_connected")
-
     try:
-        cases = review.list_cases(user, store, status=status, text=query or None)
+        return review.list_cases(user, store)
     except (guard.PermissionDenied, review.ValidationError) as error:
         st.warning(str(error))
-        return
     except Exception:
         st.error("케이스 목록을 불러오지 못했습니다.")
+    return None
+
+
+def toggle_patient(patient_id):
+    key = "pacs_search_open_patient"
+    st.session_state[key] = (
+        None if st.session_state.get(key) == patient_id else patient_id
+    )
+    st.session_state.pop("pacs_selected_case_detail", None)
+
+
+def toggle_case_detail(case_key):
+    key = "pacs_selected_case_detail"
+    st.session_state[key] = (
+        None if st.session_state.get(key) == case_key else case_key
+    )
+
+
+def render_case_search(*, user=None, store=None):
+    st.title(f"{PAGE_ICONS[SEARCH_PAGE]} {SEARCH_PAGE}")
+
+    if user is None:
+        patients, cases = get_demo_patient_data()
+        patient_ids = list(patients)
+    else:
+        if "case:read" not in user.get("permissions", ()):
+            st.warning("케이스 조회 권한이 없습니다.")
+            return
+        if store is None:
+            st.error("케이스 저장소가 연결되지 않았습니다.")
+            return
+
+        cases = get_connected_cases(user, store)
+        if cases is None:
+            return
+        patient_ids = list(group_cases_by_patient(cases))
+        if cases and not patient_ids:
+            st.info("현재 저장된 케이스에 환자 ID가 없어 환자별로 조회할 수 없습니다.")
+
+    query = st.text_input(
+        "환자 ID 검색", placeholder="예: P001", key="pacs_patient_search"
+    ).strip().casefold()
+
+    matches = sorted(
+        (patient_id for patient_id in patient_ids if query in patient_id.casefold()),
+        key=str.casefold,
+    )
+    if not matches:
+        st.info(
+            "검색어와 일치하는 환자 ID가 없습니다."
+            if query else "조회할 환자가 없습니다."
+        )
         return
 
-    selected = render_case_list(
-        cases, "exam_type", "검사 구분", "pacs_connected",
-        filtered=bool(query) or status is not None,
-    )
-    if selected is None or "history:read" not in user.get("permissions", ()):
+    groups = group_cases_by_patient(cases)
+    selected = st.session_state.get("pacs_search_open_patient")
+    st.caption(f"환자 {len(matches)}명 · 환자 ID를 누르면 검사 목록이 열립니다.")
+
+    for index, patient_id in enumerate(matches):
+        patient_cases = groups.get(patient_id, [])
+        is_open = selected == patient_id
+
+        with st.container(border=True, key=f"pacs_case_card_patient_{index}"):
+            identity, count = st.columns([3, 1], vertical_alignment="center")
+            identity.button(
+                f"환자 ID : {patient_id}",
+                key=f"pacs_search_patient_{patient_id}",
+                type="primary" if is_open else "secondary",
+                width="stretch",
+                on_click=toggle_patient,
+                args=(patient_id,),
+            )
+            count.caption(f"검사 {len(patient_cases)}건")
+
+            if is_open:
+                st.divider()
+                render_patient_case_list(patient_cases, user, store)
+
+
+def render_patient_case_list(cases, user, store):
+    st.markdown("**검사 케이스**")
+    if not cases:
+        st.caption("이 환자에 등록된 검사 케이스가 없습니다.")
         return
+
+    selected = st.session_state.get("pacs_selected_case_detail")
+    ordered = sorted(
+        cases, key=lambda case: str(case.get("registered_at") or ""), reverse=True
+    )
+
+    for index, case in enumerate(ordered):
+        case_key = case_storage_key(case) if user is None else case["case_id"]
+        status = case.get("status", "received")
+        label, color = STATUSES.get(status, (status, "gray"))
+        is_open = selected == case_key
+        card_state = "open" if is_open else "closed"
+
+        with st.container(border=True, key=f"pacs_case_card_{card_state}_{index}"):
+            identity, status_col, action = st.columns(
+                [3, 1, 1.3], vertical_alignment="center"
+            )
+            identity.text(f"{case['case_id']} · {exam_label(case)}")
+            identity.caption(f"등록 · {format_time(case.get('registered_at'))}")
+            status_col.badge(label, color=color)
+            action.button(
+                "접기" if is_open else "상세 보기",
+                key=f"pacs_case_row_{case_key!r}",
+                width="stretch",
+                on_click=toggle_case_detail,
+                args=(case_key,),
+            )
+
+            if is_open:
+                st.divider()
+                render_case_detail(case, user, store)
+
+
+def render_case_detail(case, user, store):
+    if user is None:
+        case_key = case_storage_key(case)
+        render_demo_image_detail(case_key)
+        render_saved_views(case_key)
+        st.button(
+            "영상처리 화면 추가 등록",
+            key=f"pacs_add_view_{case_key!r}",
+            on_click=open_case_viewer,
+            args=(case_key,),
+        )
+        st.divider()
+        render_summary_report(case_key)
+        return
+
+    if "history:read" in user.get("permissions", ()):
+        render_connected_history(case["case_id"], user, store)
+    if case.get("report"):
+        st.markdown("**요약 리포트**")
+        st.text(case["report"].get("summary", ""))
+
+
+def render_demo_image_detail(case_key):
+    image = st.session_state.get("pacs_demo_images", {}).get(case_key)
+    photo, details = st.columns([3, 2], gap="medium")
+    csv_roi = None
+    manual_roi = None
+
+    with photo:
+        st.markdown("**원본 영상**")
+        if image is None:
+            st.info("이 케이스에 등록된 영상이 없습니다.")
+        else:
+            st.caption(
+                f"{image['name']} · 등록 {format_time(image.get('uploaded_at'))}"
+            )
+            try:
+                original = read_display_image(image["data"])
+            except ValueError:
+                st.warning("이 DICOM의 미리보기를 표시할 수 없습니다.")
+            else:
+                height, width = original.shape
+                state = st.session_state.get("pacs_demo_view_records", {}).get(
+                    case_key, {}
+                )
+                if state.get("file_id") == image["file_id"]:
+                    csv_value = state.get("csv_roi")
+                    manual_value = state.get("manual_roi")
+                    if valid_roi(csv_value, width, height):
+                        csv_roi = csv_value
+                    if valid_roi(manual_value, width, height):
+                        manual_roi = manual_value
+
+                st.image(
+                    draw_rois(original, csv_roi, manual_roi),
+                    caption=f"전체 원본 · {width} × {height}",
+                    width="stretch",
+                )
+
+    with details:
+        with st.container(border=True):
+            st.markdown("**ROI 좌표**")
+            show_roi_coordinates("청록색 · CSV 의심 영역", csv_roi)
+            show_roi_coordinates("빨간색 · 직접 지정한 ROI", manual_roi)
+
+        render_review_memos(case_key, location="search_detail", list_height=220)
+
+
+def show_roi_coordinates(label, roi):
+    if roi is None:
+        st.caption(f"{label} · 없음")
+        return
+    st.text(f"{label} · X {roi['x']}, Y {roi['y']} · {roi['width']} × {roi['height']} px")
+
+
+def render_saved_views(case_key):
+    st.markdown("**영상 화면 저장 기록**")
+    records = st.session_state.get("pacs_demo_saved_views", {}).get(case_key, [])
+    if not records:
+        st.caption("저장된 영상 화면이 없습니다.")
+        return
+
+    for index, record in reversed(list(enumerate(records, start=1))):
+        zoom = record["zoom"]
+        with st.expander(f"저장 {index} · {format_time(record['saved_at'])} · {zoom:.2f}배"):
+            st.text(f"영상 파일: {record['image_name']}")
+            st.markdown("**저장 당시 처리 파라미터**")
+            st.text(f"미리보기 밝기: {format_brightness(record)}")
+
+            st.markdown("**저장 당시 화면 설정**")
+            st.text(f"확대 배율: {zoom:.2f}배")
+            x, y = record.get("x_position"), record.get("y_position")
+            if x is not None and y is not None:
+                st.text(f"화면 위치: 좌우 {x:.1f}% · 상하 {y:.1f}%")
+
+            show_roi_coordinates("CSV 의심 영역", record.get("csv_roi"))
+            show_roi_coordinates("직접 지정한 ROI", record.get("manual_roi"))
+
+            if record.get("compare"):
+                st.caption("왼쪽 원본 · 오른쪽 밝기 미리보기")
+            if record.get("csv_roi") or record.get("manual_roi"):
+                if record.get("roi_palette") == "teal-red":
+                    render_roi_legend()
+                elif record.get("roi_palette") == "purple-red":
+                    st.caption("보라색 · CSV 의심 영역 / 빨간색 · 직접 지정한 ROI")
+                else:
+                    st.caption("이 저장본에는 저장 당시의 ROI 색상이 표시됩니다.")
+            st.image(record["png"], width="stretch")
+
+
+def render_summary_report(case_key):
+    st.markdown("**요약 리포트**")
+    reports = st.session_state.setdefault("pacs_demo_case_reports", {})
+    report = reports.get(case_key, {})
+
+    with st.form(f"pacs_summary_{case_key!r}"):
+        summary = st.text_area(
+            "검토 결과 요약",
+            value=report.get("summary", ""),
+            placeholder="검토한 영상, 적용한 설정, 확인한 내용을 정리하세요.",
+            max_chars=4000,
+            height=140,
+        ).strip()
+        submitted = st.form_submit_button("요약 리포트 저장", type="primary")
+
+    if submitted:
+        if summary:
+            report = {"summary": summary, "written_at": now_iso()}
+            reports[case_key] = report
+            st.success("요약 리포트를 저장했습니다.")
+        else:
+            st.warning("요약 리포트 내용을 입력하세요.")
+
+    if report:
+        with st.container(border=True):
+            st.caption(f"마지막 저장 · {format_time(report['written_at'])}")
+            st.text(report["summary"])
+    else:
+        st.caption("저장된 요약 리포트가 없습니다.")
+
+
+def render_connected_history(case_id, user, store):
+    from services import guard, review
 
     st.markdown("**변경 이력**")
     try:
-        history = review.get_case_history(user, store, selected["case_id"])
+        history = review.get_case_history(user, store, case_id)
     except (guard.PermissionDenied, review.ValidationError) as error:
         st.warning(str(error))
         return
@@ -178,13 +465,13 @@ def render_connected_cases(user, store, can_create):
         return
 
     if not history:
-        st.info("기록된 변경 이력이 없습니다.")
+        st.caption("기록된 변경 이력이 없습니다.")
         return
 
     st.dataframe(
         [
             {
-                "시간": entry["at"],
+                "시간": format_time(entry["at"]),
                 "작업": entry["action"],
                 "작성자": entry["by"],
                 "상세": str(entry["detail"]),
