@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 import numpy as np
 import streamlit as st
 
@@ -12,7 +14,7 @@ def submit(action, *args, **kwargs):
         return action(*args, **kwargs)
     except (guard.AuthError, guard.PermissionDenied, workflow.WorkflowError,
             review.ValidationError, review.SaveFailed, ValueError) as error:
-        st.warning(str(error))
+        st.error(str(error))
     except Exception:
         st.error("작업을 완료하지 못했습니다. 목록과 저장 상태를 확인하세요.")
     return None
@@ -140,10 +142,19 @@ def render_connected_memos(case, user, store, *, location, image_id=None, list_h
     with st.container(border=True):
         st.markdown("**검토 메모**")
         if can_review(case, user, roles.MEMO_WRITE, "write_memo"):
+            request_key = f"pacs_memo_request_{location}_{cid}_{image_id}"
+            if request_key not in st.session_state:
+                st.session_state[request_key] = uuid4().hex
+
             with st.form(f"pacs_connected_memo_{location}_{cid}", clear_on_submit=True):
                 text = st.text_area("새 메모", max_chars=1000, height=100)
                 if st.form_submit_button("메모 저장", type="primary"):
-                    if submit(review.add_memo, user, store, cid, text, image_id=image_id):
+                    memo = submit(
+                        review.add_memo, user, store, cid, text, image_id=image_id,
+                        request_id=st.session_state[request_key],
+                    )
+                    if memo is not None:
+                        st.session_state[request_key] = uuid4().hex
                         st.success("메모를 저장했습니다.")
         memos = submit(review.list_case_memos, user, store, cid)
         if not memos:
@@ -274,10 +285,19 @@ def render_connected_viewer(user, store, find_regions):
 
     def save(settings, left, right):
         params = {key: value for key, value in settings.items() if key != "file_id"}
+        selected_roi = settings["manual_roi"] or settings["csv_roi"]
+        roi = None
+        if selected_roi is not None:
+            roi = {
+                "x": int(selected_roi["x"]),
+                "y": int(selected_roi["y"]),
+                "w": int(selected_roi["width"]),
+                "h": int(selected_roi["height"]),
+            }
         result = submit(
             review.save_processing_result, user, store, LocalFileStore(),
             image_id, "saved_comparison" if right is not None else "original_view",
-            params, settings["manual_roi"] or settings["csv_roi"], {},
+            params, roi, {},
             np.asarray(make_saved_view(left, right)),
         )
         return result is not None
