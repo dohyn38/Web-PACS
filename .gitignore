@@ -1,1 +1,4 @@
-.venv/
+.venv/.streamlit/secrets.toml
+*.dcm
+stage_2_train_labels.csv
+__pycache__/
