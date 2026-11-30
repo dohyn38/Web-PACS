@@ -1,1 +1,14 @@
 .venv/
+__pycache__/
+.pytest_cache/
+
+# 비밀 정보 — 절대 커밋 금지
+.streamlit/secrets.toml
+*serviceAccount*.json
+*firebase-adminsdk*.json
+.env
+
+# 데이터/결과 (원본 데이터셋은 각자 Kaggle에서 다운로드)
+data/
+*.dcm
+.DS_Store
