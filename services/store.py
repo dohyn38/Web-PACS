@@ -35,6 +35,14 @@ class MemoryStore:
         self.create(col, doc_id, data)
         return doc_id
 
+    def create_many(self, items):
+        """[(col, doc_id, data), ...] 전부 만들거나 하나도 만들지 않는다(원자적)."""
+        for col, doc_id, _ in items:
+            if doc_id in self._data.get(col, {}):
+                raise AlreadyExists(f"{col}/{doc_id}")
+        for col, doc_id, data in items:
+            self.create(col, doc_id, data)
+
     def update(self, col, doc_id, data):
         docs = self._data.get(col, {})
         if doc_id not in docs:
@@ -72,6 +80,17 @@ class FirestoreStore:
     def add(self, col, data):
         _, ref = self._db.collection(col).add(data)
         return ref.id
+
+    def create_many(self, items):
+        """[(col, doc_id, data), ...] 하나의 배치로 원자적 생성. 이미 있으면 AlreadyExists."""
+        from google.api_core.exceptions import AlreadyExists as _AE
+        batch = self._db.batch()
+        for col, doc_id, data in items:
+            batch.create(self._db.collection(col).document(doc_id), data)
+        try:
+            batch.commit()
+        except _AE as e:
+            raise AlreadyExists(str(e)) from e
 
     def update(self, col, doc_id, data):
         from google.api_core.exceptions import NotFound as _NF
