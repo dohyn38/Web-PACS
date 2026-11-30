@@ -56,7 +56,8 @@ def verify_token(id_token: str) -> dict:
     """ID 토큰 검증 → {'uid','email'}. 실패 시 AuthError."""
     from firebase_admin import auth as fb_auth
     try:
-        decoded = fb_auth.verify_id_token(id_token)
+        # 로컬/서버 간 수 초의 시계 오차(Token used too early) 허용
+        decoded = fb_auth.verify_id_token(id_token, clock_skew_seconds=10)
     except Exception as e:  # 만료/위조 등
         raise guard.AuthError("유효하지 않은 로그인 정보입니다.") from e
     return {"uid": decoded["uid"], "email": decoded.get("email", "")}
