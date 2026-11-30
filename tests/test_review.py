@@ -268,3 +268,28 @@ def test_report_has_disclaimer(env):
     assert "교육용" in r["disclaimer"]
     with pytest.raises(ValidationError):
         review.save_report(env["rev"], env["store"], "C1", "")
+
+
+# ------------------------------------------------ A 연동용 추가 API
+def test_create_many_is_atomic():
+    from services.store import AlreadyExists
+    s = MemoryStore()
+    s.create("cases", "c1", {"a": 1})
+    with pytest.raises(AlreadyExists):
+        s.create_many([("images", "i1", {}), ("cases", "c1", {"a": 2})])
+    assert s.get("images", "i1") is None and s.get("cases", "c1") == {"a": 1}
+    s.create_many([("images", "i1", {}), ("cases", "c2", {})])
+    assert s.get("images", "i1") is not None and s.get("cases", "c2") is not None
+
+
+def test_list_case_memos_scope_and_order(env):
+    s = env["store"]
+    _case_in_review(env)
+    review.add_memo(env["rev"], s, "C1", "첫째", now="2026-01-01T00:00:00")
+    review.add_memo(env["rev"], s, "C1", "둘째", now="2026-01-02T00:00:00")
+    memos = review.list_case_memos(env["adm"], s, "C1")
+    assert [m["text"] for m in memos] == ["첫째", "둘째"]
+    with pytest.raises(PermissionDenied):
+        review.list_case_memos(env["rev2"], s, "C1")
+    with pytest.raises(AuthError):
+        review.list_case_memos(None, s, "C1")

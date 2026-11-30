@@ -315,6 +315,15 @@ def get_image_history(user, store, image_id):
     }
 
 
+def list_case_memos(user, store, case_id):
+    """케이스의 메모 목록(시간순). 케이스 접근 범위 안에서만 조회."""
+    guard.require(user, roles.HISTORY_READ)
+    case = _load_case(store, case_id)
+    _check_scope(user, case)
+    return sorted(store.query("memos", case_id=case_id),
+                  key=lambda d: d["created_at"])
+
+
 def get_case_history(user, store, case_id):
     guard.require(user, roles.HISTORY_READ)
     case = _load_case(store, case_id)
