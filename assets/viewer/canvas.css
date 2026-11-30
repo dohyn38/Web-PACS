@@ -1,0 +1,27 @@
+
+        .pacs-images {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr);
+            gap: 1rem;
+        }
+        .pacs-images[data-compare="true"] {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .pacs-stage { position: relative; min-width: 0; }
+        .pacs-stage[data-draw="true"] { cursor: crosshair; touch-action: none; }
+        .pacs-images canvas { display: block; width: 100%; height: auto; }
+        .pacs-images [hidden] { display: none; }
+        .pacs-draft {
+            position: absolute;
+            border: 2px solid #ff2626;
+            box-sizing: border-box;
+            pointer-events: none;
+        }
+
+.pacs-image { min-width: 0; }
+.pacs-image-label {
+    margin-bottom: .35rem;
+    font-size: .9rem;
+    font-weight: 600;
+}
+.pacs-images:not([data-compare="true"]) .pacs-processed { display: none; }

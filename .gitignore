@@ -8,7 +8,7 @@ __pycache__/
 *firebase-adminsdk*.json
 .env
 
-# 데이터/결과 (원본 데이터셋은 각자 Kaggle에서 다운로드)
+# 데이터/결과 (원본 데이터셋은 각자 Kaggle이나 pneumonia 구글 드라이브에서 다운로드)
 data/
 *.dcm
 .DS_Store
