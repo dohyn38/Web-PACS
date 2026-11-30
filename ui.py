@@ -119,17 +119,19 @@ def render_home(pages, allowed_pages):
 
 
 def render_ui(user=None, *, store=None, find_regions=None):
+    from core import roles
+    from services import guard
+
     apply_styles()
 
     demo = user is None
-    permissions = () if demo else user.get("permissions", ())
     pages = ["홈", REGISTER_PAGE, VIEWER_PAGE, SEARCH_PAGE]
     allowed_pages = {"홈"}
-    if demo or "case:create" in permissions:
+    if demo or (guard.can(user, roles.CASE_CREATE) and guard.can(user, roles.IMAGE_REGISTER)):
         allowed_pages.add(REGISTER_PAGE)
-    if demo or "review:start" in permissions:
+    if demo or guard.can(user, roles.REVIEW_START):
         allowed_pages.add(VIEWER_PAGE)
-    if demo or "case:read" in permissions:
+    if demo or guard.can(user, roles.CASE_READ):
         allowed_pages.add(SEARCH_PAGE)
 
     page = st.session_state.get("pacs_page", "홈")

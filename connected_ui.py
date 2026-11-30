@@ -1,6 +1,6 @@
+from pathlib import Path
 from uuid import uuid4
 
-import numpy as np
 import streamlit as st
 
 from core import roles, workflow
@@ -9,6 +9,8 @@ from services import guard, intake, review
 from services.files import LocalFileStore
 
 
+FILES = LocalFileStore(Path(__file__).resolve().parent / "data" / "results")
+VIEW_KEY = "pacs_view"
 def submit(action, *args, **kwargs):
     try:
         return action(*args, **kwargs)
@@ -166,8 +168,36 @@ def render_connected_memos(case, user, store, *, location, image_id=None, list_h
                         st.divider()
                     st.caption(format_time(memo.get("created_at")))
                     st.text(memo["text"])
+                    for revision in memo.get("revisions", []):
+                        st.caption(f"수정 전 · {format_time(revision['changed_at'])}")
+                        st.text(revision["text"])
+                    if (memo["author"] == user["uid"]
+                            and can_review(case, user, roles.MEMO_WRITE, "write_memo")):
+                        with st.form(f"pacs_edit_memo_{memo['id']}"):
+                            updated = st.text_area("메모 수정", value=memo["text"], max_chars=1000)
+                            if st.form_submit_button("수정 저장"):
+                                if submit(review.edit_memo, user, store, memo["id"], updated):
+                                    st.rerun()
 
 
+def saved_result_preview(result, item, settings):
+    from viewer_ui import crop_size, draw_rois, make_saved_view, read_display_image
+
+    saved = FILES.load_array(result["result_ref"])
+    if not settings.get("compare") and "view" not in result and VIEW_KEY not in (result.get("stats") or {}):
+        return saved
+    if result["algorithm"] == "saved_comparison" or item is None:
+        return saved
+    original = read_display_image(item["data"])
+    height, width = original.shape
+    crop_w, crop_h = crop_size(width, height, settings["zoom"])
+    x = round((width - crop_w) * settings.get("x_position", 50) / 100)
+    y = round((height - crop_h) * settings.get("y_position", 50) / 100)
+    viewport = slice(y, y + crop_h), slice(x, x + crop_w)
+    rois = settings.get("csv_roi"), settings.get("manual_roi")
+    left = draw_rois(original, *rois)[viewport]
+    right = draw_rois(saved, *rois)[viewport] if settings.get("compare") else None
+    return make_saved_view(left, right)
 def render_connected_case_detail(case, user, store):
     from case_ui import render_connected_history, render_image_detail, render_saved_views
 
@@ -194,13 +224,29 @@ def render_connected_case_detail(case, user, store):
         if guard.can(user, roles.HISTORY_READ):
             history = submit(review.get_image_history, user, store, image_id)
             for result in history["results"] if history else []:
-                settings = result.get("params") or {}
+                stats = dict(result.get("stats") or {})
+                view = stats.pop(VIEW_KEY, None) or result.get("view")
+                settings = dict(view or {})
+                algorithm = result["algorithm"]
+                if algorithm not in {"saved_comparison", "original_view"}:
+                    settings["algorithm"] = algorithm
+                    settings["algorithm_params"] = result.get("params") or {}
+                    settings["roi_stats"] = stats
+                    settings.setdefault("compare", True)
+                elif view is None:
+                    settings = dict(result.get("params") or {})
+                else:
+                    settings["roi_stats"] = stats
+                settings.setdefault("zoom", 1.0)
                 records.append({
-                    **settings, "zoom": settings.get("zoom", 1.0),
+                    **settings,
                     "saved_at": result.get("created_at"),
+                    "created_by": result.get("created_by"),
                     "image_name": next(image["filename"] for image in images if image["image_id"] == image_id),
-                    "paired": result.get("algorithm") == "saved_comparison",
-                    "png": lambda ref=result["result_ref"]: submit(LocalFileStore().load_array, ref),
+                    "paired": settings.get("compare", algorithm != "original_view"),
+                    "png": lambda result=result, settings=settings: submit(
+                        saved_result_preview, result, item, settings,
+                    ),
                 })
             if records:
                 state = {**records[-1], "file_id": image_id}
@@ -235,7 +281,7 @@ def render_connected_case_detail(case, user, store):
 
 
 def render_connected_viewer(user, store, find_regions):
-    from viewer_ui import make_saved_view, read_display_image, render_image_panel
+    from viewer_ui import read_display_image, render_image_panel
 
     cases = submit(review.list_cases, user, store) or []
     if not cases:
@@ -283,8 +329,11 @@ def render_connected_viewer(user, store, find_regions):
     case = by_id[cid]
     can_save = can_review(case, user, roles.RESULT_SAVE, "save_result")
 
-    def save(settings, left, right):
-        params = {key: value for key, value in settings.items() if key != "file_id"}
+    def save(settings, processed):
+        view = {key: settings[key] for key in (
+            "csv_roi", "manual_roi", "zoom", "x_position", "y_position",
+            "compare", "roi_palette",
+        )}
         selected_roi = settings["manual_roi"] or settings["csv_roi"]
         roi = None
         if selected_roi is not None:
@@ -295,12 +344,16 @@ def render_connected_viewer(user, store, find_regions):
                 "h": int(selected_roi["height"]),
             }
         result = submit(
-            review.save_processing_result, user, store, LocalFileStore(),
-            image_id, "saved_comparison" if right is not None else "original_view",
-            params, roi, {},
-            np.asarray(make_saved_view(left, right)),
+            review.save_processing_result, user, store, FILES,
+            image_id, settings["algorithm"] or "original_view",
+            settings["algorithm_params"], roi,
+            {**settings["roi_stats"], VIEW_KEY: view}, processed,
         )
-        return result is not None
+        if result is not None:
+            if result["duplicate"]:
+                st.info("같은 영상·알고리즘·설정·ROI의 결과가 이미 저장되어 있습니다.")
+            else:
+                st.success("저장됐습니다.")
 
     render_image_panel(
         original, {"name": item["filename"], "file_id": image_id},

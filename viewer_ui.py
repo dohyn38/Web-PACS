@@ -11,8 +11,7 @@ import streamlit as st
 from PIL import Image
 
 from page_meta import PAGE_ICONS, VIEWER_PAGE, case_status_display
-
-
+from viewer_processing import ALGORITHMS, ALGORITHM_LABELS, compare_image
 KST = timezone(timedelta(hours=9), name="KST")
 ROI_FIELDS = ("x", "y", "width", "height")
 CSV_COLOR = (45, 212, 191)
@@ -204,9 +203,7 @@ def render_manual_roi(width, height, image_key, previous):
 
         if not valid_roi(roi, width, height):
             st.warning("ROI가 영상 밖으로 나갑니다. 위치나 크기를 조절하세요.")
-            return None
         return roi
-
 
 def encode_png(image):
     buffer = io.BytesIO()
@@ -238,7 +235,8 @@ def save_view_record(case_key, image_name, settings, left, right):
     })
 
 
-def render_save_controls(image_key, case_key, image_name, settings, left, right, save_result, save_disabled_reason):
+def render_save_controls(image_key, case_key, image_name, settings, left, right,
+                         processed, save_result, save_disabled_reason):
     with st.container(horizontal=True, vertical_alignment="center", gap="small"):
         if st.button(
             "현재 영상 화면 저장",
@@ -251,8 +249,8 @@ def render_save_controls(image_key, case_key, image_name, settings, left, right,
             if save_result is None:
                 save_view_record(case_key, image_name, settings, left, right)
                 st.markdown(":green[저장됐습니다.]")
-            elif save_result(settings, left, right):
-                st.markdown(":green[저장됐습니다.]")
+            else:
+                save_result(settings, processed)
 
 
 def crop_size(width, height, zoom):
@@ -288,7 +286,7 @@ def render_smooth_image(left, right, zoom, x, y, drag_mode, image_key, settings,
 
     signature = (
         image_key, roi_key(settings["csv_roi"]), roi_key(settings["manual_roi"]),
-        settings["brightness"], right is not None,
+        settings["algorithm"], tuple(settings["algorithm_params"].items()), right is not None,
     )
     cache_key = "pacs_demo_canvas_sources"
     cached = st.session_state.get(cache_key)
@@ -312,6 +310,41 @@ def render_smooth_image(left, right, zoom, x, y, drag_mode, image_key, settings,
     )
 
 
+def render_processing_controls(image_key, last):
+    algorithm_key = f"pacs_processing_{image_key}"
+    default = last.get("algorithm")
+    if st.session_state.get(algorithm_key) not in ALGORITHM_LABELS:
+        st.session_state[algorithm_key] = default if default in ALGORITHM_LABELS else "clahe"
+    algorithm = st.selectbox(
+        "영상처리 알고리즘", tuple(ALGORITHM_LABELS),
+        format_func=ALGORITHM_LABELS.get, key=algorithm_key,
+    )
+    previous = last.get("algorithm_params", {}) if algorithm == last.get("algorithm") else {}
+    params = {}
+    for name, spec in ALGORITHMS[algorithm]["params"].items():
+        value = previous.get(name, spec["default"])
+        key = f"pacs_param_{image_key}_{algorithm}_{name}"
+        if algorithm == "otsu" and name == "blur":
+            values = (0, *range(3, spec["max"] + 1, 2))
+            params[name] = st.select_slider(spec["label"], values, value=value, key=key)
+        else:
+            params[name] = st.slider(
+                spec["label"], spec["min"], spec["max"], value, spec["step"], key=key,
+            )
+    return algorithm, params
+
+
+def render_roi_stats(stats):
+    columns = st.columns(2)
+    columns[0].metric("평균 밝기", f"{stats['mean']:.2f}")
+    columns[1].metric("밝기 분산", f"{stats['var']:.2f}")
+    histogram = stats["histogram"]
+    st.bar_chart(
+        {"픽셀 밝기": list(range(len(histogram))), "픽셀 수": histogram},
+        x="픽셀 밝기", y="픽셀 수", height=200,
+    )
+
+
 def render_image_panel(original, image, case_key, find_regions, *,
                        save_result=None, save_disabled_reason=None):
     height, width = original.shape
@@ -323,7 +356,6 @@ def render_image_panel(original, image, case_key, find_regions, *,
     drag_key = f"pacs_drag_roi_{image_key}"
     mode_key = f"pacs_roi_drag_enabled_{image_key}"
     compare_key = f"pacs_compare_default_{image_key}"
-    brightness_key = f"pacs_brightness_{image_key}"
 
     records = st.session_state.setdefault("pacs_demo_view_records", {})
     last = records.get(case_key, {})
@@ -335,10 +367,6 @@ def render_image_panel(original, image, case_key, find_regions, *,
     st.session_state.setdefault(y_key, last.get("y_position", 50.0))
     st.session_state.setdefault(mode_key, last.get("roi_drag_enabled", True))
     st.session_state.setdefault(compare_key, last.get("compare", True))
-    previous_brightness = last.get("brightness")
-    st.session_state.setdefault(
-        brightness_key, 30 if previous_brightness is None else previous_brightness
-    )
 
     def reset_view():
         st.session_state[zoom_key] = 1.0
@@ -381,9 +409,8 @@ def render_image_panel(original, image, case_key, find_regions, *,
                 drag_mode = st.checkbox("마우스로 ROI 그리기", key=mode_key)
                 compare = st.checkbox("전후 비교", key=compare_key)
 
-            brightness = (
-                st.slider("미리보기 밝기", -80, 80, key=brightness_key)
-                if compare else None
+            algorithm, parameters = (
+                render_processing_controls(image_key, last) if compare else (None, {})
             )
 
         previous_roi = last.get("manual_roi")
@@ -393,6 +420,10 @@ def render_image_panel(original, image, case_key, find_regions, *,
             manual_roi = st.session_state.get(drag_key, previous_roi)
         else:
             manual_roi = render_manual_roi(width, height, image_key, previous_roi)
+
+    invalid_roi = manual_roi is not None and not valid_roi(manual_roi, width, height)
+    if invalid_roi:
+        manual_roi = None
 
     with image_area:
         st.caption(f"{image['name']} · 원본 {width} × {height}")
@@ -414,10 +445,23 @@ def render_image_panel(original, image, case_key, find_regions, *,
     viewport = np.s_[y:y + crop_h, x:x + crop_w]
 
     full_left = draw_rois(original, csv_roi, manual_roi)
-    full_right = None
-    if compare:
-        preview = np.clip(original.astype(np.int16) + brightness, 0, 255).astype(np.uint8)
-        full_right = draw_rois(preview, csv_roi, manual_roi)
+    selected_roi = manual_roi or csv_roi
+    processed = original
+    full_right, stats = None, {}
+    processing_error = "ROI 좌표를 수정하세요." if invalid_roi else None
+    if not processing_error and (algorithm is not None or selected_roi is not None):
+        signature = (image_key, algorithm, parameters, selected_roi)
+        cache_key = "pacs_viewer_processing"
+        cached = st.session_state.get(cache_key)
+        try:
+            if cached is None or cached[0] != signature:
+                cached = (signature, compare_image(original, algorithm, parameters, selected_roi))
+                st.session_state[cache_key] = cached
+            processed, stats = cached[1]
+            if compare:
+                full_right = draw_rois(processed, csv_roi, manual_roi)
+        except ValueError as error:
+            processing_error = str(error)
 
     settings = {
         "file_id": image["file_id"],
@@ -428,7 +472,9 @@ def render_image_panel(original, image, case_key, find_regions, *,
         "x_position": x_position,
         "y_position": y_position,
         "compare": compare,
-        "brightness": brightness,
+        "algorithm": algorithm,
+        "algorithm_params": parameters,
+        "roi_stats": stats,
         "roi_palette": "teal-red",
     }
     records[case_key] = settings
@@ -449,13 +495,20 @@ def render_image_panel(original, image, case_key, find_regions, *,
         with save_column:
             render_save_controls(
                 image_key, case_key, image["name"], settings, left, right,
-                save_result, save_disabled_reason,
+                processed, save_result, save_disabled_reason or processing_error,
             )
 
+        if processing_error and not invalid_roi:
+            st.error(processing_error)
+        if full_right is not None:
+            st.caption(f"왼쪽 원본 · 오른쪽 {ALGORITHM_LABELS[algorithm]}")
         render_smooth_image(
             full_left, full_right, zoom, x, y, drag_mode, image_key, settings,
             on_action=on_canvas_action,
         )
+        if stats:
+            with st.expander(f"{'처리 후' if compare else '원본'} ROI 분석", expanded=True):
+                render_roi_stats(stats)
 
 
 def render_viewer(find_regions=None):

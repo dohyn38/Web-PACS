@@ -18,10 +18,12 @@ from viewer_ui import (
     read_display_image,
     render_review_memos,
     render_roi_legend,
+    render_roi_stats,
     valid_roi,
 )
 
 
+from viewer_processing import ALGORITHM_LABELS
 EXAM_TYPES = ("X-ray", "CT", "MRI", "초음파", "기타")
 KST = timezone(timedelta(hours=9), name="KST")
 
@@ -85,7 +87,10 @@ def render_case_registration(*, user=None, store=None):
     st.title(f"{PAGE_ICONS[REGISTER_PAGE]} {REGISTER_PAGE}")
 
     if user is not None:
-        if "case:create" not in user.get("permissions", ()):
+        from core import roles
+        from services import guard
+
+        if not (guard.can(user, roles.CASE_CREATE) and guard.can(user, roles.IMAGE_REGISTER)):
             st.warning("케이스 등록 권한이 없습니다.")
         elif store is None:
             st.error("케이스 저장소가 연결되지 않았습니다.")
@@ -245,11 +250,19 @@ def render_patient_case_registration(patient_id, cases, patient_cases):
                                 st.rerun()
 
 
-def get_connected_cases(user, store):
+def get_connected_cases(user, store, *, status=None, text=None):
     from services import guard, review
 
     try:
-        return review.list_cases(user, store)
+        cases = review.list_cases(user, store, status=status)
+        query = (text or "").strip().casefold()
+        if not query:
+            return cases
+        return [
+            case for case in cases
+            if any(query in (case.get(key) or "").casefold()
+                   for key in ("case_id", "case_name", "exam_type"))
+        ]
     except (guard.PermissionDenied, review.ValidationError) as error:
         st.warning(str(error))
     except Exception:
@@ -279,16 +292,33 @@ def render_case_search(*, user=None, store=None):
         patients, cases = get_demo_patient_data()
         patient_ids = list(patients)
     else:
-        if "case:read" not in user.get("permissions", ()):
+        from core import roles, workflow
+        from services import guard, review
+
+        if not guard.can(user, roles.CASE_READ):
             st.warning("케이스 조회 권한이 없습니다.")
             return
         if store is None:
             st.error("케이스 저장소가 연결되지 않았습니다.")
             return
 
-        cases = get_connected_cases(user, store)
+        task = st.radio("검토 업무", ("전체 업무", "처리할 업무", "완료 업무"),
+                        horizontal=True, key="pacs_case_task")
+        search, state = st.columns(2)
+        text = search.text_input("케이스 ID·케이스명·검사 구분 검색", key="pacs_case_text")
+        status = state.selectbox(
+            "상태", (None, *workflow.STATUS_LABELS),
+            format_func=lambda value: workflow.STATUS_LABELS.get(value, "전체 상태"),
+            key="pacs_case_status",
+        )
+        cases = get_connected_cases(user, store, status=status, text=text)
         if cases is None:
             return
+        todo, done = review.split_tasks(cases)
+        if task == "처리할 업무":
+            cases = todo
+        elif task == "완료 업무":
+            cases = done
         cases = [
             {**case, "patient_id": case.get("patient_id") or "환자 ID 미등록"}
             for case in cases
@@ -477,8 +507,18 @@ def render_saved_views(case_key=None, *, records=None):
         zoom = record["zoom"]
         with st.expander(f"저장 {index} · {format_time(record['saved_at'])} · {zoom:.2f}배"):
             st.text(f"영상 파일: {record['image_name']}")
+            if record.get("created_by"):
+                st.text(f"처리 작성자: {record['created_by']}")
             st.markdown("**저장 당시 처리 파라미터**")
-            st.text(f"미리보기 밝기: {format_brightness(record)}")
+            algorithm = record.get("algorithm")
+            if algorithm in ALGORITHM_LABELS:
+                st.text(ALGORITHM_LABELS[algorithm])
+                for name, value in record.get("algorithm_params", {}).items():
+                    st.text(f"{name} · {value}")
+            elif record.get("brightness") is not None:
+                st.text(f"미리보기 밝기: {format_brightness(record)}")
+            else:
+                st.text("미적용")
 
             st.markdown("**저장 당시 화면 설정**")
             st.text(f"확대 배율: {zoom:.2f}배")
@@ -490,7 +530,15 @@ def render_saved_views(case_key=None, *, records=None):
             show_roi_coordinates("직접 지정한 ROI", record.get("manual_roi"))
 
             if record.get("compare") and record.get("paired", True):
-                st.caption("왼쪽 원본 · 오른쪽 밝기 미리보기")
+                legacy_label = "밝기 미리보기" if record.get("brightness") is not None else "저장 영상"
+                result_label = ALGORITHM_LABELS.get(algorithm, legacy_label)
+                st.caption(f"왼쪽 원본 · 오른쪽 {result_label}")
+            threshold = record.get("otsu_threshold")
+            if threshold is not None:
+                st.caption(f"Otsu 임곗값 {threshold:.0f}")
+            if record.get("roi_stats"):
+                st.markdown("**저장 당시 ROI 분석**")
+                render_roi_stats(record["roi_stats"])
             if record.get("csv_roi") or record.get("manual_roi"):
                 if record.get("roi_palette") == "teal-red":
                     render_roi_legend()
