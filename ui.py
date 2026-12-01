@@ -1,4 +1,5 @@
 import csv
+import math
 from pathlib import Path
 
 import streamlit as st
@@ -36,7 +37,10 @@ def load_demo_regions(csv_data):
             continue
 
         try:
-            roi = {field: int(row[field]) for field in fields}
+            values = {field: float(row[field]) for field in fields}
+            if not all(math.isfinite(v) for v in values.values()):
+                continue
+            roi = {field: int(round(v)) for field, v in values.items()}
         except (TypeError, ValueError):
             continue
 
