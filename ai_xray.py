@@ -1,3 +1,4 @@
+import logging
 import math
 from pathlib import Path
 
@@ -6,6 +7,7 @@ import streamlit as st
 
 
 MODEL_NAME = "densenet121-res224-all"
+LOGGER = logging.getLogger(__name__)
 
 
 @st.cache_resource(show_spinner=False)
@@ -50,3 +52,31 @@ def predict_pneumonia(image):
         raise RuntimeError("폐렴 소견 점수가 유효하지 않습니다.")
 
     return score
+
+
+def render_xray_classification(image, image_key, exam_type):
+    """X-ray 검사에 한해 분석 버튼과 모델 점수를 표시한다."""
+    if str(exam_type).strip().lower() not in {"x-ray", "x선", "x-ray (흉부)"}:
+        return
+
+    # 영상을 바꿔도 다른 영상의 점수가 섞이지 않도록 키를 구분한다.
+    result_key = f"pacs_ai_pneumonia_{image_key}"
+
+    with st.expander("AI 폐렴 소견 분류", expanded=True):
+        st.caption("흉부 X-ray용 교육 기능 · 모델 점수는 진단 확률이 아닙니다.")
+
+        if st.button("AI로 폐렴 소견 분석", key=f"{result_key}_run"):
+            st.session_state.pop(result_key, None)
+            try:
+                with st.spinner("X-ray를 분석하는 중입니다."):
+                    st.session_state[result_key] = predict_pneumonia(image)
+            except ValueError as error:
+                st.warning(str(error))
+            except Exception:
+                LOGGER.exception("Chest X-ray inference failed")
+                st.error("AI 분석을 실행하지 못했습니다. 패키지와 모델 가중치 설정을 확인해 주세요.")
+
+        if result_key in st.session_state:
+            score = st.session_state[result_key]
+            st.metric("폐렴 소견 모델 점수", f"{score:.3f}")
+            st.caption(f"TorchXRayVision · {MODEL_NAME}")
