@@ -65,9 +65,9 @@ def render_xray_classification(image, image_key, exam_type):
     with st.expander("AI 폐렴 소견 분류", expanded=True):
         st.caption(
             "AI가 흉부 X-ray를 분석해 폐렴 관련 영상 소견을 0~1 사이의 점수로 표시합니다. "
-            "점수가 높을수록 모델이 해당 소견을 더 강하게 감지한 것이며, "
-            "점수는 교육용 참고 지표로만 사용하세요."
+            "점수가 높을수록 모델이 해당 소견을 더 강하게 감지한 것입니다. "
         )
+        st.caption("임상 진단이 아니므로 점수는 교육용 참고 지표로만 사용하세요.")
 
         if st.button("AI로 폐렴 소견 분석", key=f"{result_key}_run"):
             st.session_state.pop(result_key, None)
