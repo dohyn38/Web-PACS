@@ -11,6 +11,8 @@ from services.files import LocalFileStore
 
 FILES = LocalFileStore(Path(__file__).resolve().parent / "data" / "results")
 VIEW_KEY = "pacs_view"
+
+
 def submit(action, *args, **kwargs):
     try:
         return action(*args, **kwargs)
@@ -198,6 +200,8 @@ def saved_result_preview(result, item, settings):
     left = draw_rois(original, *rois)[viewport]
     right = draw_rois(saved, *rois)[viewport] if settings.get("compare") else None
     return make_saved_view(left, right)
+
+
 def render_connected_case_detail(case, user, store):
     from case_ui import render_connected_history, render_image_detail, render_saved_views
 
@@ -266,16 +270,34 @@ def render_connected_case_detail(case, user, store):
     st.divider()
     st.markdown("**요약 리포트**")
     summary = (case.get("report") or {}).get("summary", "")
+
     if can_review(case, user, roles.REPORT_WRITE, "write_report"):
+        saved_key = f"pacs_connected_report_saved_{cid}"
+        saved = st.session_state.pop(saved_key, False)
+
         with st.form(f"pacs_connected_report_{cid}"):
             text = st.text_area("리포트 요약", value=summary)
-            if st.form_submit_button("요약 리포트 저장", type="primary"):
+            button_col, status_col = st.columns([1, 3], vertical_alignment="center")
+
+            with button_col:
+                submitted = st.form_submit_button(
+                    "요약 리포트 저장",
+                    type="primary",
+                )
+
+            if submitted:
                 if submit(review.save_report, user, store, cid, text):
+                    st.session_state[saved_key] = True
                     st.rerun()
+
+            if saved and not submitted:
+                status_col.success("저장완료")
+
     elif summary:
         st.text(summary)
     else:
         st.caption("저장된 요약 리포트가 없습니다.")
+
     if guard.can(user, roles.HISTORY_READ):
         render_connected_history(cid, user, store)
 
