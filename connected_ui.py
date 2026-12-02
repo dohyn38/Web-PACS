@@ -358,6 +358,7 @@ def render_connected_viewer(user, store, find_regions):
     render_image_panel(
         original, {"name": item["filename"], "file_id": image_id},
         ("case", cid), find_regions, save_result=save if can_save else None,
+        exam_type=case.get("exam_type"),
         save_disabled_reason=None if can_save else (
             "배정된 검토자가 검토 중인 케이스에서 저장할 수 있습니다."
         ),
