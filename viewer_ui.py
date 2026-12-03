@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 import pydicom
 import streamlit as st
+
+from ai_xray import render_xray_classification
 from PIL import Image
 
 from page_meta import PAGE_ICONS, VIEWER_PAGE, case_status_display
@@ -346,9 +348,10 @@ def render_roi_stats(stats):
 
 
 def render_image_panel(original, image, case_key, find_regions, *,
-                       save_result=None, save_disabled_reason=None):
+                       save_result=None, save_disabled_reason=None, exam_type=None):
     height, width = original.shape
     image_key = f"{case_widget_key(case_key)}_{image['file_id']}"
+    render_xray_classification(original, image_key, exam_type)
     canvas_key = f"pacs_smooth_canvas_{image_key}"
     zoom_key = f"pacs_zoom_{image_key}"
     x_key = f"pacs_view_x_percent_{image_key}"
@@ -582,7 +585,10 @@ def render_viewer(find_regions=None):
         except ValueError as error:
             st.error(str(error))
         else:
-            render_image_panel(original, image, case_key, find_regions)
+            render_image_panel(
+                original, image, case_key, find_regions,
+                exam_type=cases_by_key[case_key].get("exam_type") or "X-ray",
+            )
 
     st.divider()
     render_review_memos(case_key, location="viewer", list_height=240)
