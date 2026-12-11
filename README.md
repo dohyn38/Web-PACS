@@ -26,34 +26,59 @@
 
 ```text
 Web-PACS/
-├── pacs_app.py             # Streamlit 진입점 (Firebase 로그인·세션 재검증)
-├── ui.py                   # 페이지 라우팅, 사이드바, RSNA CSV 의심 영역 로더
-├── case_ui.py              # 케이스 목록·검색·상세·변경 이력 UI
-├── viewer_ui.py            # DICOM 뷰어, Canvas 확대/축소·ROI 드래그, 전후 비교 UI
-├── viewer_processing.py    # 뷰어 ↔ 영상처리·ROI 분석 연동
-├── connected_ui.py         # UI ↔ C 서비스(접수·배정·상태·결과 저장·메모·리포트) 연동
-├── ai_xray.py              # 사전학습 AI 흉부 X-ray 폐렴 소견 분류
-├── page_meta.py / styles.py
+├── .gitignore                  # 로컬 데이터·가상 환경·비밀 설정의 Git 추적 제외 규칙
+├── .python-version             # 프로젝트 실행에 사용할 Python 버전 지정
+├── .streamlit/
+│   └── secrets.toml.example    # Firebase 연결에 필요한 Streamlit 설정 예시
+├── README.md                   # 프로젝트 소개, 설치, 실행, 테스트 및 배포 안내
+├── pacs_app.py                 # Streamlit 진입점, Firebase 로그인 및 세션 재검증
+├── ui.py                       # 페이지 전환, 사이드바, RSNA CSV 의심 영역 불러오기
+├── case_ui.py                  # 케이스 목록·검색·상세 조회 및 변경 이력 화면
+├── viewer_ui.py                # DICOM 뷰어, 확대·축소, ROI 지정 및 영상 전후 비교
+├── viewer_processing.py        # 영상 뷰어와 영상처리·ROI 분석 기능 연동
+├── connected_ui.py             # 접수·배정·검토·결과 저장·기록 서비스와 화면 연동
+├── ai_xray.py                  # 사전 학습 모델 연동, 흉부 X-ray 추론 및 폐렴 소견 점수 표시
+├── page_meta.py                # 페이지 제목과 메뉴 등 화면 구성 정보 정의
+├── styles.py                   # Streamlit 화면에 공통 스타일 적용
+├── assets/
+│   ├── ui/
+│   │   ├── brand.html          # 서비스 이름과 브랜딩 표시용 HTML
+│   │   ├── common.css          # 웹 화면의 공통 스타일 정의
+│   │   └── home.html           # 홈 화면 표시용 HTML
+│   └── viewer/
+│       ├── canvas.css          # 영상 캔버스의 배치와 스타일 정의
+│       ├── canvas.html         # 영상 캔버스를 표시하는 HTML 구조
+│       ├── canvas.mjs          # 영상 확대·이동 및 마우스 드래그 ROI 지정 처리
+│       └── roi-legend.html     # CSV 의심 영역과 직접 지정 ROI의 색상 범례
 ├── processing/
-│   ├── algorithms.py       # CLAHE, Median, Otsu 및 process_image/get_algorithms
-│   └── roi.py              # ROI 범위 검증 및 평균·분산·히스토그램 분석
+│   ├── algorithms.py           # CLAHE, Median, Otsu 알고리즘 및 공통 처리 함수
+│   └── roi.py                  # ROI 범위 검증 및 평균·분산·히스토그램 계산
 ├── core/
-│   ├── roles.py            # 역할 3종(registrar/reviewer/admin) 및 권한 표
-│   └── workflow.py         # 검토 상태 전이 규칙 및 상태별 허용 동작
+│   ├── __init__.py             # core 패키지 초기화 파일
+│   ├── roles.py                # 등록·검토·관리 역할과 역할별 권한 정의
+│   └── workflow.py             # 검토 상태 전이 규칙과 상태별 허용 동작 정의
 ├── services/
-│   ├── auth.py             # Firebase 로그인, ID 토큰 검증(clock_skew_seconds=10), 역할 조회
-│   ├── guard.py            # 서버 측 권한 검사(require/can)
-│   ├── store.py            # FirestoreStore / MemoryStore 추상화(배치 create_many 포함)
-│   ├── files.py            # 처리 결과 배열(.npy) 디스크 저장소
-│   ├── intake.py           # DICOM 검증·원본 저장·원자적 케이스 접수
-│   └── review.py           # 케이스·배정·상태·결과(중복 방지·롤백)·메모·리포트·이력 서비스
+│   ├── __init__.py             # services 패키지 초기화 파일
+│   ├── auth.py                 # Firebase 로그인, ID 토큰 검증 및 사용자 역할 조회
+│   ├── guard.py                # 서버 측 역할·접근 권한 검사
+│   ├── store.py                # Firestore·메모리 저장소와 일괄 저장 기능
+│   ├── files.py                # 영상처리 결과 배열(.npy)의 디스크 저장 및 조회
+│   ├── intake.py               # DICOM 검증·원본 저장 및 케이스 접수 처리
+│   └── review.py               # 담당자 배정, 상태 변경, 결과 저장, 메모·리포트·이력 관리
 ├── scripts/
-│   ├── make_secrets.py     # 서비스 계정 JSON + 웹 apiKey로 secrets.toml 생성
-│   └── seed_firebase.py    # 역할별 테스트 계정 및 Firestore users 문서 시드
-├── docs/                   # 팀 모듈 간 인터페이스 명세(interface.md, interface_C.md)
-├── tests/                  # pytest 자동화 테스트 (41 passed, 1 optional AI test)
-├── .streamlit/secrets.toml.example
-└── pyproject.toml / uv.lock
+│   ├── make_secrets.py         # 서비스 계정 JSON과 웹 API 키로 secrets.toml 생성
+│   └── seed_firebase.py        # 역할별 테스트 계정 및 Firestore 사용자 문서 생성
+├── docs/
+│   ├── interface.md            # 화면과 영상처리 모듈 간 연동 규격
+│   └── interface_C.md          # 인증·권한·검토·기록 서비스 연동 규격
+├── tests/
+│   ├── __init__.py             # tests 패키지 초기화 파일
+│   ├── test_ai_xray.py          # AI 입력 검증 및 선택 실행 방식의 실제 모델 추론 테스트
+│   ├── test_csv_regions.py      # RSNA CSV 소수점 좌표 파싱 테스트
+│   ├── test_processing.py      # 영상처리 알고리즘, 원본 보존 및 ROI 분석 테스트
+│   └── test_review.py          # 역할별 권한, 상태 전이, 중복 방지 및 저장 실패 복구 테스트
+├── pyproject.toml              # 프로젝트 설정, Python 요구 버전 및 의존성 정의
+└── uv.lock                     # 재현 가능한 설치를 위한 의존성 버전 잠금 파일
 ```
 
 ---
